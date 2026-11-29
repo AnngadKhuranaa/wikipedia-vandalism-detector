@@ -22,6 +22,8 @@ from revert_core.config import Settings, get_settings
 from revert_core.db import get_engine
 from revert_core.logging import configure_logging, get_logger
 from worker.consumer import Worker
+from worker.publisher import KafkaFlagPublisher
+from worker.scoring import RuleScoreStore
 from worker.store import EditStore
 
 log = get_logger("worker")
@@ -58,6 +60,23 @@ async def start_consumer(settings: Settings, stop: asyncio.Event) -> AIOKafkaCon
     return None
 
 
+async def start_publisher(settings: Settings, stop: asyncio.Event) -> KafkaFlagPublisher | None:
+    """Start the edits.flagged producer, retrying while the broker is down."""
+    backoff = Backoff(settings.worker.retry_initial_seconds, settings.worker.retry_max_seconds)
+    while not stop.is_set():
+        publisher = KafkaFlagPublisher(settings.kafka)
+        try:
+            await publisher.start()
+            return publisher
+        except KafkaError as exc:
+            await publisher.stop()
+            delay = backoff.next_delay()
+            log.warning("broker unavailable for producing (%r); retrying in %.1fs", exc, delay)
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(stop.wait(), timeout=delay)
+    return None
+
+
 async def _main() -> None:
     settings = get_settings()
     if settings.worker.metrics_port:
@@ -81,13 +100,20 @@ async def _main() -> None:
         loop.add_signal_handler(sig, on_signal)
 
     engine = get_engine()
+    publisher = await start_publisher(settings, stop)
+    if publisher is None:
+        return
     consumer = await start_consumer(settings, stop)
     if consumer is None:
+        await publisher.stop()
         return
+    scorer = RuleScoreStore(engine, settings)
+    log.info("scoring with %s", scorer.model_version)
     try:
-        await Worker(settings, consumer, EditStore(engine)).run(stop)
+        await Worker(settings, consumer, EditStore(engine), scorer, publisher).run(stop)
     finally:
         await consumer.stop()  # leaves the group -> immediate rebalance
+        await publisher.stop()  # flushes anything still pending
         engine.dispose()
         log.info("worker stopped")
 

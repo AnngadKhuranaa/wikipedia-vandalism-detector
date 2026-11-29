@@ -108,6 +108,8 @@ class ScoreRow(Base):
     final_score: Mapped[float] = mapped_column(Double)
     flagged: Mapped[bool] = mapped_column(Boolean)
     top_features: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB)
+    # Stage 1 feature vector at scoring time (revert_core.features.Stage1Features).
+    features: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     scored_at: Mapped[datetime] = mapped_column(TZ, server_default=text("now()"))
 
     __table_args__ = (

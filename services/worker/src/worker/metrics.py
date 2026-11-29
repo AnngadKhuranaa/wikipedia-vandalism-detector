@@ -20,12 +20,18 @@ EDITS_INSERTED = Counter("worker_edits_inserted", "New rows written to edits")
 EDITS_DUPLICATE = Counter(
     "worker_edits_duplicate", "Edits skipped because the rev_id was already stored (replays)"
 )
-ERRORS = Counter("worker_errors", "Processing errors", ["stage"])  # parse|db|db_row|commit
+EDITS_SCORED = Counter("worker_edits_scored", "New rows written to scores")
+FLAGS_PUBLISHED = Counter(
+    "worker_flags_published", "Flagged edits produced to edits.flagged (replays publish again)"
+)
+# stage: parse|db|db_row|score|publish|commit
+ERRORS = Counter("worker_errors", "Processing errors", ["stage"])
 BATCH_SIZE = Histogram(
     "worker_batch_size", "Records per poll batch", buckets=(1, 5, 10, 25, 50, 100, 250, 500, 1000)
 )
 BATCH_DURATION = Histogram(
-    "worker_batch_duration_seconds", "Parse + DB write + offset commit, per batch"
+    "worker_batch_duration_seconds",
+    "Parse + DB write + scoring + publish + offset commit, per batch",
 )
 PROCESSING_LATENCY = Histogram(
     "worker_processing_latency_seconds",

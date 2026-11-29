@@ -1,4 +1,6 @@
-"""edits.raw consumer loop (group ``scorers``): poll a batch -> write -> commit.
+"""edits.raw consumer loop (group ``scorers``).
+
+Per batch: parse -> write edits -> score them -> publish flags -> commit offsets.
 
 Delivery contract (at-least-once):
 - Auto-commit is off. Offsets are committed only after the batch's DB
@@ -12,6 +14,15 @@ Delivery contract (at-least-once):
   poison pill blocking its partition). A row the DB rejects (e.g. a value out
   of range) is isolated by retrying the batch row by row and skipping only the
   bad row. A DB that is *unavailable* is retried with backoff and never skipped.
+- Scores are written after the edits (the rolling features need the batch in
+  the table) and flags are published after the scores, both before the offset
+  commit. A crash anywhere before the commit replays the batch: edits and
+  scores dedupe, and the stored flags are published again. So ``edits.flagged``
+  is at-least-once and its consumers dedupe by rev_id. Publishing only *newly*
+  inserted flags would instead lose a flag for good if the worker died between
+  the score write and the publish.
+- A broker that is unavailable for publishing is handled like an unavailable
+  DB: rewind, back off, retry the batch.
 - A commit that fails because of a rebalance is logged and ignored: the rows are
   already stored, and the partition's new owner re-reads them harmlessly.
 """
@@ -34,6 +45,8 @@ from revert_core.logging import get_logger
 from revert_core.models import Edit
 from worker import metrics
 from worker.parsing import ParseError, parse_edit
+from worker.publisher import FlagPublisher
+from worker.scoring import EditScorer, ScoreResult
 from worker.store import EditWriter, WriteResult
 
 log = get_logger(__name__)
@@ -70,8 +83,16 @@ class Consumer(Protocol):
     async def position(self, partition: Any) -> int: ...
 
 
-class DatabaseUnavailableError(Exception):
-    """The batch could not be written for a transient reason; retry it."""
+class RetryableBatchError(Exception):
+    """The batch failed for a transient reason; rewind and retry it."""
+
+
+class DatabaseUnavailableError(RetryableBatchError):
+    """The database is unreachable."""
+
+
+class BrokerUnavailableError(RetryableBatchError):
+    """Flags could not be published to the broker."""
 
 
 @dataclass(frozen=True)
@@ -80,6 +101,7 @@ class BatchOutcome:
     parse_errors: int
     rejected_rows: int
     write: WriteResult
+    score: ScoreResult
     committed: bool
 
 
@@ -89,12 +111,16 @@ class Worker:
         settings: Settings,
         consumer: Consumer,
         store: EditWriter,
+        scorer: EditScorer,
+        publisher: FlagPublisher,
         wall_clock: Callable[[], float] = time.time,
     ) -> None:
         self.settings = settings
         self.cfg = settings.worker
         self.consumer = consumer
         self.store = store
+        self.scorer = scorer
+        self.publisher = publisher
         self._wall_clock = wall_clock
         self.backoff = Backoff(self.cfg.retry_initial_seconds, self.cfg.retry_max_seconds)
         self._consumed = metrics.SlidingWindow(self.cfg.metrics_window_seconds)
@@ -119,10 +145,10 @@ class Worker:
                 try:
                     await self.process_batch(batch)
                     self.backoff.reset()
-                except DatabaseUnavailableError as exc:
+                except RetryableBatchError as exc:
                     self.rewind(batch)
                     delay = self.backoff.next_delay()
-                    log.warning("database unavailable (%s); retrying batch in %.1fs", exc, delay)
+                    log.warning("%s (%s); retrying batch in %.1fs", type(exc).__name__, exc, delay)
                     with contextlib.suppress(TimeoutError):
                         await asyncio.wait_for(stop.wait(), timeout=delay)
             self._update_rate_gauges()
@@ -162,6 +188,11 @@ class Worker:
         metrics.EDITS_INSERTED.inc(result.inserted)
         metrics.EDITS_DUPLICATE.inc(result.duplicates)
 
+        stored = [e for e in edits if e.rev_id not in rejected]
+        score = await asyncio.to_thread(self._score, stored)
+        metrics.EDITS_SCORED.inc(score.inserted)
+        await self._publish(score)
+
         committed = await self._commit(self.next_offsets(batch))
         done = self._wall_clock()
         for ts in produced_at:
@@ -169,12 +200,15 @@ class Worker:
             metrics.PROCESSING_LATENCY.observe(latency)
             self._latency.add(latency)
         metrics.BATCH_DURATION.observe(time.monotonic() - started)
-        return BatchOutcome(len(records), parse_errors, rejected, result, committed)
+        return BatchOutcome(len(records), parse_errors, len(rejected), result, score, committed)
 
-    def _write(self, edits: Sequence[Edit]) -> tuple[WriteResult, int]:
-        """Write the batch; on a data error fall back to row-by-row to isolate it."""
+    def _write(self, edits: Sequence[Edit]) -> tuple[WriteResult, set[int]]:
+        """Write the batch; on a data error fall back to row-by-row to isolate it.
+
+        Returns the rev_ids the database rejected (they are not scored).
+        """
         try:
-            return self.store.upsert_edits(edits), 0
+            return self.store.upsert_edits(edits), set()
         except TRANSIENT_DB_ERRORS as exc:
             metrics.ERRORS.labels("db").inc()
             raise DatabaseUnavailableError(type(exc).__name__) from exc
@@ -182,20 +216,42 @@ class Worker:
             metrics.ERRORS.labels("db").inc()
             log.warning("batch rejected by database (%s); retrying row by row", exc.orig)
 
-        inserted = duplicates = rejected = 0
+        inserted = duplicates = 0
+        rejected: set[int] = set()
         for edit in edits:
             try:
                 r = self.store.upsert_edits([edit])
             except TRANSIENT_DB_ERRORS as exc:
                 raise DatabaseUnavailableError(type(exc).__name__) from exc
             except DBAPIError as exc:
-                rejected += 1
+                rejected.add(edit.rev_id)
                 metrics.ERRORS.labels("db_row").inc()
                 log.error("skipping edit rev_id=%d rejected by database: %s", edit.rev_id, exc.orig)
                 continue
             inserted += r.inserted
             duplicates += r.duplicates
         return WriteResult(inserted, duplicates), rejected
+
+    def _score(self, edits: Sequence[Edit]) -> ScoreResult:
+        """Score stored edits. A data error skips scoring for the batch (the
+        edits are stored and the partition must not block); an outage retries."""
+        try:
+            return self.scorer.score_edits(edits)
+        except TRANSIENT_DB_ERRORS as exc:
+            metrics.ERRORS.labels("db").inc()
+            raise DatabaseUnavailableError(type(exc).__name__) from exc
+        except DBAPIError as exc:
+            metrics.ERRORS.labels("score").inc()
+            log.error("scoring rejected by database, %d edits left unscored: %s", len(edits), exc)
+            return ScoreResult()
+
+    async def _publish(self, score: ScoreResult) -> None:
+        try:
+            await self.publisher.publish(score.flagged)
+        except KafkaError as exc:
+            metrics.ERRORS.labels("publish").inc()
+            raise BrokerUnavailableError(repr(exc)) from exc
+        metrics.FLAGS_PUBLISHED.inc(len(score.flagged))
 
     async def _commit(self, offsets: dict[Any, int]) -> bool:
         try:

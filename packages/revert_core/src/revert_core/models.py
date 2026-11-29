@@ -47,3 +47,44 @@ class Edit(BaseModel):
     # Endpoints of the reverted range (oldest, newest), deduplicated. When they
     # differ, revisions in between are NOT included; the labeler resolves those.
     reverted_rev_ids: list[int] | None = None
+
+
+class FeatureContribution(BaseModel):
+    """One entry of ``scores.top_features``: why an edit got its score.
+
+    Same shape for every scorer: the rule score fills ``reason`` with the rule
+    that fired; the ML model (SHAP) leaves it empty. ``contribution`` is signed:
+    positive pushes towards vandalism.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    feature: str
+    value: float
+    contribution: float
+    reason: str | None = None
+
+
+class FlaggedEdit(BaseModel):
+    """A flagged edit, as produced to ``edits.flagged`` (key = page_id).
+
+    Delivery is at-least-once: a replayed batch publishes its flags again, so
+    consumers must dedupe by ``(rev_id, model_version)``.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    schema_version: Literal[1] = 1
+    rev_id: int
+    page_id: int
+    page_title: str
+    ts: AwareDatetime
+    user_name: str | None
+    user_is_anon: bool
+    byte_delta: int
+    comment: str
+    model_version: str
+    stage1_score: float
+    stage2_score: float | None = None
+    final_score: float
+    top_features: list[FeatureContribution]

@@ -120,6 +120,40 @@ class ScoringSettings(BaseModel):
     page_edits_short_window_minutes: int = Field(default=15, ge=1)
     page_edits_long_window_hours: int = Field(default=24, ge=1)
     user_edits_window_hours: int = Field(default=1, ge=1)
+    # How far back "user previously reverted" looks at the user's own edits.
+    # Raw edits only live for retention.edits_days, so more than that adds nothing.
+    user_reverted_lookback_days: int = Field(default=14, ge=1)
+
+
+class RuleScoreSettings(BaseModel):
+    """Transparent rule-based score v0, used until a trained model is active.
+
+    score = clip(sum of the weights of the rules that fire, 0, 1). Every fired
+    rule is stored in ``scores.top_features``, so each flag explains itself.
+    """
+
+    model_version: str = "rules-v0"
+    # Rule scores are not calibrated probabilities, so they get their own
+    # threshold instead of scoring.flag_threshold.
+    flag_threshold: float = Field(default=0.6, ge=0, le=1)
+
+    anon_weight: float = 0.30
+    previously_reverted_weight: float = 0.35
+    empty_comment_weight: float = 0.15
+    # Removed at least this many bytes.
+    large_removal_bytes: int = Field(default=500, ge=1)
+    large_removal_weight: float = 0.20
+    # Page shrank by at least this fraction (0.9 = 90 %), i.e. near-blanking.
+    blanking_fraction: float = Field(default=0.9, gt=0, le=1)
+    blanking_weight: float = 0.30
+    # User made at least this many edits in the user window (rapid-fire editing).
+    user_burst_edits: int = Field(default=10, ge=1)
+    user_burst_weight: float = 0.10
+    # Page had at least this many edits in the short window (contested / in the news).
+    hot_page_edits: int = Field(default=5, ge=1)
+    hot_page_weight: float = 0.10
+    # Bot accounts are approved by the community; strongly trusted.
+    bot_weight: float = -1.0
 
 
 class LabelerSettings(BaseModel):
@@ -194,6 +228,7 @@ class Settings(BaseSettings):
     ingestor: IngestorSettings = IngestorSettings()
     worker: WorkerSettings = WorkerSettings()
     scoring: ScoringSettings = ScoringSettings()
+    rules: RuleScoreSettings = RuleScoreSettings()
     labeler: LabelerSettings = LabelerSettings()
     training: TrainingSettings = TrainingSettings()
     edit_war: EditWarSettings = EditWarSettings()

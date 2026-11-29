@@ -172,9 +172,9 @@ def db_engine() -> Iterator[Engine]:
 
 @pytest.fixture
 def db(db_engine: Engine) -> Engine:
-    """A migrated database with an empty ``edits`` table."""
+    """A migrated database with empty ``edits`` and ``scores`` tables."""
     with db_engine.begin() as conn:
-        conn.execute(text("TRUNCATE edits"))
+        conn.execute(text("TRUNCATE edits, scores"))
     return db_engine
 
 
