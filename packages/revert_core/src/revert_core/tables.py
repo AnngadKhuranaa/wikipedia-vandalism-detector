@@ -41,6 +41,7 @@ TZ = DateTime(timezone=True)
 
 LABEL_SOURCES = ("AUTO_REVERT", "REVIEWER")
 LABEL_VALUES = ("VANDALISM", "OK", "UNSURE")
+AUTO_LABEL_VALUES = ("VANDALISM", "OK")
 EDIT_WAR_STATUSES = ("ACTIVE", "COOLED")
 REVERT_METHODS = ("rollback", "undo", "manual")
 
@@ -155,6 +156,55 @@ class LabelRow(Base):
             postgresql_where="source = 'REVIEWER'",
         ),
     )
+
+
+class TrainingExampleRow(Base):
+    """A labelled edit + the Stage 1 features it was scored with (labeler copies it).
+
+    Plain table without retention: outlives ``edits``. ``label`` is the auto
+    label; reviewer labels in ``labels`` take priority at training time.
+    """
+
+    __tablename__ = "training_examples"
+
+    rev_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    ts: Mapped[datetime] = mapped_column(TZ)
+    page_id: Mapped[int] = mapped_column(BigInteger)
+    page_title: Mapped[str] = mapped_column(Text)
+    user_name: Mapped[str | None] = mapped_column(Text)
+    user_is_anon: Mapped[bool] = mapped_column(Boolean)
+    user_is_bot: Mapped[bool] = mapped_column(Boolean)
+    is_minor: Mapped[bool] = mapped_column(Boolean)
+    comment: Mapped[str] = mapped_column(Text)
+    old_len: Mapped[int | None] = mapped_column(Integer)
+    new_len: Mapped[int] = mapped_column(Integer)
+    byte_delta: Mapped[int] = mapped_column(Integer)
+    parent_rev_id: Mapped[int | None] = mapped_column(BigInteger)
+    is_revert: Mapped[bool] = mapped_column(Boolean)
+    revert_method: Mapped[str | None] = mapped_column(Text)
+    reverted_rev_ids: Mapped[list[int] | None] = mapped_column(ARRAY(BigInteger))
+    tags: Mapped[list[str]] = mapped_column(ARRAY(Text))  # revision tags at labelling time
+    features: Mapped[dict[str, Any]] = mapped_column(JSONB)  # scores.features snapshot
+    feature_version: Mapped[int] = mapped_column(Integer)
+    features_model_version: Mapped[str] = mapped_column(Text)  # score row they came from
+    label: Mapped[str] = mapped_column(Text)
+    reverted_at: Mapped[datetime | None] = mapped_column(TZ)  # covering revert in our data
+    labeled_at: Mapped[datetime] = mapped_column(TZ, server_default=text("now()"))
+
+    __table_args__ = (
+        CheckConstraint(_in("label", AUTO_LABEL_VALUES), name="training_examples_label_check"),
+        Index("training_examples_ts_idx", "ts"),
+    )
+
+
+class LabelSkipRow(Base):
+    """Revisions the API reports as missing; the labeler does not ask again."""
+
+    __tablename__ = "label_skips"
+
+    rev_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    reason: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(TZ, server_default=text("now()"))
 
 
 class EditWarRow(Base):

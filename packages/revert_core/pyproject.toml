@@ -8,6 +8,8 @@ dependencies = [
     "pydantic-settings>=2.6",
     "sqlalchemy>=2.0.36",
     "psycopg[binary]>=3.2",
+    # MediaWiki API client (revert_core.mediawiki), shared by labeler, ml/ and API diffs.
+    "httpx2>=2.16",
 ]
 
 [build-system]

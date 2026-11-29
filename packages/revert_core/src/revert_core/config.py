@@ -166,6 +166,12 @@ class LabelerSettings(BaseModel):
     # An edit not reverted after this long is labelled OK.
     revert_horizon_hours: int = Field(default=48, ge=1)
     bootstrap_days: int = Field(default=30, ge=1)
+    # Pause between API requests (one request = wikimedia.api_batch_size revisions).
+    request_interval_seconds: float = Field(default=0.2, ge=0)
+    # Upper bound on API batches per run, so a long backlog (labeler was down)
+    # is worked off over several runs instead of one very long one.
+    max_batches_per_run: int = Field(default=1_000, ge=1)
+    metrics_port: int = Field(default=9103, ge=0, le=65535)
 
 
 class BootstrapSettings(BaseModel):

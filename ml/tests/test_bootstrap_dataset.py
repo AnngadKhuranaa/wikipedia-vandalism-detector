@@ -16,6 +16,8 @@ import pytest
 import bootstrap_dataset as bd
 from revert_core.config import BootstrapSettings, Settings, WikimediaSettings
 from revert_core.features import FEATURE_VERSION
+from revert_core.labels import REVERT_TAGS, REVERTED_TAG, revert_method
+from revert_core.mediawiki import ApiError, MediaWikiClient
 from revert_core.rolling import HistoryIndex, RollingWindows
 
 T0 = datetime(2026, 11, 1, tzinfo=UTC)
@@ -86,12 +88,6 @@ def test_parse_rc_skips_non_edits() -> None:
     assert bd.parse_rc(rc(5, T0, ns=1), FETCHED) is None
 
 
-def test_revert_method_from_tags() -> None:
-    assert bd.revert_method(["mw-undo", "mw-reverted"]) == "undo"
-    assert bd.revert_method(["mw-manual-revert", "mw-rollback"]) == "rollback"
-    assert bd.revert_method(["visualeditor"]) is None
-
-
 # ---- revert inference + labels ------------------------------------------------
 
 R, V, RV = bd.IS_REVERT, bd.IS_REVERTED, bd.IS_REVERT | bd.IS_REVERTED
@@ -119,83 +115,12 @@ def test_infer_reverts_revert_war() -> None:
     assert links.reverted_by == {1: 2, 2: 0}
 
 
-H48 = timedelta(hours=48)
-
-
-@pytest.mark.parametrize(
-    ("reverted", "delay", "age", "expected"),
-    [
-        (True, timedelta(minutes=5), timedelta(days=3), "VANDALISM"),
-        (True, None, timedelta(hours=1), "VANDALISM"),  # revert not in our data
-        (True, timedelta(days=3), timedelta(days=5), "OK"),  # after the horizon
-        (False, None, timedelta(days=3), "OK"),
-        (False, None, timedelta(hours=47), None),  # pending
-    ],
-)
-def test_auto_label(
-    reverted: bool, delay: timedelta | None, age: timedelta, expected: str | None
-) -> None:
-    assert bd.auto_label(reverted, delay, age, H48) == expected
-
-
-# ---- API client ------------------------------------------------------------------
-
-
 def make_client(
     handler: Callable[[httpx2.Request], httpx2.Response], **wm: Any
-) -> tuple[bd.MediaWikiClient, list[float]]:
+) -> tuple[MediaWikiClient, list[float]]:
     slept: list[float] = []
     http = httpx2.Client(transport=httpx2.MockTransport(handler))
-    s = settings(**wm)
-    return bd.MediaWikiClient(http, s.wikimedia, 0.0, sleep=slept.append), slept
-
-
-def test_client_retries_5xx_and_maxlag_honouring_retry_after() -> None:
-    responses = iter(
-        [
-            httpx2.Response(503),
-            httpx2.Response(200, json={"error": {"code": "maxlag"}}, headers={"Retry-After": "7"}),
-            httpx2.Response(200, json={"query": {"recentchanges": []}}),
-        ]
-    )
-    sent: list[httpx2.Request] = []
-
-    def handler(request: httpx2.Request) -> httpx2.Response:
-        sent.append(request)
-        return next(responses)
-
-    client, slept = make_client(handler)
-    assert client.query({"action": "query"}) == {"query": {"recentchanges": []}}
-    assert client.requests == 3 and client.retries == 2
-    assert slept[-1] >= 7
-    params = sent[0].url.params
-    assert params["maxlag"] == "5" and params["format"] == "json"
-
-
-def test_client_raises_on_non_retryable_error_and_after_max_retries() -> None:
-    client, _ = make_client(lambda r: httpx2.Response(200, json={"error": {"code": "badvalue"}}))
-    with pytest.raises(bd.ApiError, match="badvalue"):
-        client.query({})
-    client, slept = make_client(lambda r: httpx2.Response(429), max_retries=2)
-    with pytest.raises(bd.ApiError, match="giving up"):
-        client.query({})
-    assert len(slept) == 2
-
-
-def test_client_paces_requests() -> None:
-    now = [0.0]
-    slept: list[float] = []
-
-    def sleep(s: float) -> None:
-        slept.append(s)
-        now[0] += s
-
-    http = httpx2.Client(transport=httpx2.MockTransport(lambda r: httpx2.Response(200, json={})))
-    client = bd.MediaWikiClient(http, settings().wikimedia, 1.0, sleep=sleep, clock=lambda: now[0])
-    client.query({})
-    now[0] += 0.25
-    client.query({})
-    assert slept == [0.75]
+    return MediaWikiClient(http, settings(**wm).wikimedia, 0.0, sleep=slept.append), slept
 
 
 # ---- fetch (resume) -----------------------------------------------------------
@@ -228,7 +153,7 @@ def test_fetch_resumes_after_interruption_without_duplicates(tmp_path: Path) -> 
     s = settings(max_retries=0)
     now = lambda: FETCHED  # noqa: E731
     client, _ = make_client(api(fail_on="B"), max_retries=0)
-    with pytest.raises(bd.ApiError):
+    with pytest.raises(ApiError):
         bd.fetch(client, s, tmp_path, days=30, now=now)
     state = json.loads((tmp_path / "fetch_state.json").read_text())
     assert state["continue_params"] == {"rccontinue": "B", "continue": "-||"}
@@ -324,10 +249,10 @@ def test_daily_trimmed_history_equals_full_history(tmp_path: Path) -> None:
         tags: list[str] = []
         prior = last_on_page.setdefault(page, [])
         if prior and rnd.random() < 0.12:  # revert the last 1-2 edits on the page
-            tags.append(rnd.choice(list(bd.REVERT_TAGS)))
+            tags.append(rnd.choice(list(REVERT_TAGS)))
             for entry in entries:
                 if entry["revid"] in prior[-rnd.randint(1, 2) :]:
-                    entry["tags"].append(bd.REVERTED_TAG)
+                    entry["tags"].append(REVERTED_TAG)
         prior.append(rev)
         entries.append(rc(rev, ts, pageid=page, user=f"u{rnd.randint(1, 40)}", tags=tags))
     write_raw(tmp_path, entries)
@@ -338,8 +263,8 @@ def test_daily_trimmed_history_equals_full_history(tmp_path: Path) -> None:
     table = bd.load_raw(tmp_path / "raw")
     raw = table.to_pylist()
     flags = [
-        (bd.IS_REVERT if bd.revert_method(r["tags"]) else 0)
-        | (bd.IS_REVERTED if bd.REVERTED_TAG in r["tags"] else 0)
+        (bd.IS_REVERT if revert_method(r["tags"]) else 0)
+        | (bd.IS_REVERTED if REVERTED_TAG in r["tags"] else 0)
         for r in raw
     ]
     links = bd.infer_reverts([r["page_id"] for r in raw], [r["rev_id"] for r in raw], flags)

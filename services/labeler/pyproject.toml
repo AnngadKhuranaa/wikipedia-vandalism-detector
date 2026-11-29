@@ -3,7 +3,10 @@ name = "revert-labeler"
 version = "0.1.0"
 description = "Scheduled auto-labelling of edits from reverts"
 requires-python = ">=3.12"
-dependencies = ["revert-core"]
+dependencies = [
+    "revert-core",
+    "prometheus-client>=0.21", # /metrics endpoint (SPEC §13), same as the worker
+]
 
 [build-system]
 requires = ["hatchling"]

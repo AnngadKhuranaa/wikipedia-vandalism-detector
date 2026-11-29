@@ -44,37 +44,28 @@ from __future__ import annotations
 
 import argparse
 import json
-import logging
 import os
-import time
 from bisect import bisect_left
 from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, fields
 from datetime import UTC, datetime, timedelta
-from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any, cast
 
-import httpx2
 import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
-from revert_core.backoff import Backoff
-from revert_core.config import Settings, WikimediaSettings, get_settings
+from revert_core.config import Settings, get_settings
 from revert_core.features import FEATURE_VERSION, Stage1Features, extract_stage1
+from revert_core.labels import REVERTED_TAG, auto_label, revert_method
 from revert_core.logging import configure_logging, get_logger
+from revert_core.mediawiki import MediaWikiClient, make_http_client
 from revert_core.rolling import HistoryIndex, RollingWindows
 
 log = get_logger("ml.bootstrap")
 
-# MediaWiki change tags (software-defined names, not tunables).
-REVERTED_TAG = "mw-reverted"
-REVERT_TAGS = {"mw-rollback": "rollback", "mw-undo": "undo", "mw-manual-revert": "manual"}
-
-RETRYABLE_STATUS = frozenset({408, 425, 429, 500, 502, 503, 504})
-RETRYABLE_API_ERRORS = frozenset({"maxlag", "ratelimited", "internal_api_error_DBQueryError"})
 RC_PROPS = "title|ids|sizes|flags|user|userid|timestamp|comment|tags"
 
 TS = pa.timestamp("us", tz="UTC")
@@ -180,97 +171,6 @@ def parse_rc(rc: Mapping[str, Any], fetched_at: datetime) -> dict[str, Any] | No
         "tags": list(rc.get("tags") or []),
         "fetched_at": fetched_at,
     }
-
-
-def revert_method(tags: Sequence[str]) -> str | None:
-    """Revert method from the edit's own tags (first match in REVERT_TAGS order)."""
-    for tag, method in REVERT_TAGS.items():
-        if tag in tags:
-            return method
-    return None
-
-
-# ---- API client -------------------------------------------------------------------
-
-
-class ApiError(Exception):
-    """Non-retryable API failure, or retries exhausted."""
-
-
-def _retry_after(response: httpx2.Response) -> float | None:
-    value = response.headers.get("retry-after")
-    if not value:
-        return None
-    try:
-        return max(0.0, float(value))
-    except ValueError:
-        try:
-            return max(0.0, (parsedate_to_datetime(value) - datetime.now(UTC)).total_seconds())
-        except (TypeError, ValueError):
-            return None
-
-
-class MediaWikiClient:
-    """Serial, paced Action API GETs with retries (CLAUDE.md etiquette rules)."""
-
-    def __init__(
-        self,
-        http: httpx2.Client,
-        wm: WikimediaSettings,
-        interval_seconds: float,
-        sleep: Callable[[float], None] = time.sleep,
-        clock: Callable[[], float] = time.monotonic,
-    ) -> None:
-        self.http = http
-        self.wm = wm
-        self.interval = interval_seconds
-        self.sleep = sleep
-        self.clock = clock
-        self.requests = 0
-        self.retries = 0
-        self._last: float | None = None
-
-    def _pace(self) -> None:
-        if self._last is not None:
-            wait = self.interval - (self.clock() - self._last)
-            if wait > 0:
-                self.sleep(wait)
-        self._last = self.clock()
-
-    def query(self, params: Mapping[str, str]) -> dict[str, Any]:
-        full = {"format": "json", "formatversion": "2", "maxlag": str(self.wm.maxlag_seconds)}
-        full.update(params)
-        backoff = Backoff(self.wm.backoff_initial_seconds, self.wm.backoff_max_seconds)
-        failures = 0
-        while True:
-            self._pace()
-            self.requests += 1
-            retry_after: float | None = None
-            try:
-                response = self.http.get(self.wm.api_url, params=full)
-            except httpx2.TransportError as exc:
-                reason = f"{type(exc).__name__}: {exc}"
-            else:
-                if response.status_code == 200:
-                    data: dict[str, Any] = response.json()
-                    error = data.get("error")
-                    if not error:
-                        return data
-                    code = error.get("code", "")
-                    if code not in RETRYABLE_API_ERRORS:
-                        raise ApiError(f"API error {code}: {error.get('info', '')}")
-                    reason, retry_after = f"api error {code}", _retry_after(response)
-                elif response.status_code in RETRYABLE_STATUS:
-                    reason, retry_after = f"HTTP {response.status_code}", _retry_after(response)
-                else:
-                    raise ApiError(f"HTTP {response.status_code}: {response.text[:200]}")
-            failures += 1
-            self.retries += 1
-            if failures > self.wm.max_retries:
-                raise ApiError(f"giving up after {failures} attempts: {reason}")
-            delay = backoff.next_delay(retry_after)
-            log.warning("retrying in %.1fs (%s)", delay, reason)
-            self.sleep(delay)
 
 
 # ---- fetch (resumable) -----------------------------------------------------------
@@ -425,20 +325,6 @@ def infer_reverts(
             elif not f & IS_REVERT:
                 run = []
     return RevertLinks(ranges=ranges, reverted_by=reverted_by)
-
-
-def auto_label(
-    is_reverted: bool,
-    revert_delay: timedelta | None,
-    age_at_fetch: timedelta,
-    horizon: timedelta,
-) -> str | None:
-    """Label the live labeler would give: reverted within the horizon -> VANDALISM."""
-    if is_reverted and (revert_delay is None or revert_delay <= horizon):
-        return "VANDALISM"
-    if age_at_fetch < horizon:
-        return None  # could still be reverted within the horizon
-    return "OK"
 
 
 # ---- build -----------------------------------------------------------------------
@@ -777,13 +663,11 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--out", type=Path, default=Path(settings.bootstrap.output_dir))
     args = parser.parse_args(argv)
     configure_logging(settings.log_level, settings.log_json)
-    logging.getLogger("httpx2").setLevel(logging.WARNING)  # one line per request otherwise
 
     if args.stage in ("all", "fetch"):
-        wm = settings.wikimedia
-        headers = {"User-Agent": wm.user_agent}
-        with httpx2.Client(headers=headers, timeout=wm.request_timeout_seconds) as http:
-            client = MediaWikiClient(http, wm, settings.bootstrap.request_interval_seconds)
+        with make_http_client(settings.wikimedia) as http:
+            interval = settings.bootstrap.request_interval_seconds
+            client = MediaWikiClient(http, settings.wikimedia, interval)
             fetch(client, settings, args.out, args.days)
     if args.stage in ("all", "build"):
         result = build(settings, args.out)
