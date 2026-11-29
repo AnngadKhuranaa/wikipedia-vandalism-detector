@@ -34,13 +34,20 @@ class KafkaSettings(BaseModel):
     topic_raw: str = "edits.raw"
     topic_flagged: str = "edits.flagged"
     consumer_group: str = "scorers"
+    # Partitions for topics the services create themselves (keyed by page id).
+    topic_partitions: int = Field(default=6, ge=1)
+    topic_replication_factor: int = Field(default=1, ge=1)
+    producer_linger_ms: int = Field(default=20, ge=0)
+    producer_request_timeout_ms: int = Field(default=30_000, ge=1)
 
 
 class WikimediaSettings(BaseModel):
     """Wikimedia endpoints and API etiquette (SPEC §13)."""
 
     contact_email: str = ""
-    eventstreams_url: str = "https://stream.wikimedia.org/v2/stream/recentchange"
+    project_url: str = "https://github.com/AnngadKhuranaa/wikipedia-vandalism-detector"
+    # page_change.v1 carries page_id and structured revert info; see docs/STREAMS.md.
+    eventstreams_url: str = "https://stream.wikimedia.org/v2/stream/mediawiki.page_change.v1"
     api_url: str = "https://en.wikipedia.org/w/api.php"
     wiki: str = "enwiki"
     namespace: int = 0
@@ -52,12 +59,32 @@ class WikimediaSettings(BaseModel):
 
     @property
     def user_agent(self) -> str:
-        """User-Agent required on every Wikimedia request."""
-        if not self.contact_email:
+        """User-Agent required on every Wikimedia request.
+
+        ``Revert/0.1 (<project url>; <contact email>)``
+        """
+        email = self.contact_email.strip()
+        if "@" not in email or email.endswith("@example.com"):
             raise ValueError(
-                "REVERT_WIKIMEDIA__CONTACT_EMAIL must be set before calling Wikimedia APIs"
+                "REVERT_WIKIMEDIA__CONTACT_EMAIL must be set to a real address in .env "
+                "before calling Wikimedia APIs"
             )
-        return f"{APP_NAME}/{APP_VERSION} ({self.contact_email})"
+        return f"{APP_NAME}/{APP_VERSION} ({self.project_url}; {email})"
+
+
+class IngestorSettings(BaseModel):
+    """EventStreams -> edits.raw ingestor (SPEC §6.1)."""
+
+    # Only these page_change_kind values are forwarded (SPEC §3: edits only).
+    change_kinds: list[str] = ["edit"]
+    # File holding the last fully handled SSE event id (resume cursor).
+    cursor_path: str = ".state/ingestor_cursor.json"
+    cursor_flush_interval_seconds: float = Field(default=5.0, gt=0)
+    # No bytes for this long (EventStreams sends ~18 ev/s globally) -> reconnect.
+    stream_read_timeout_seconds: float = Field(default=60.0, gt=0)
+    # A connection that lived this long resets the reconnect backoff.
+    backoff_reset_after_seconds: float = Field(default=60.0, gt=0)
+    metrics_port: int = Field(default=9101, ge=0, le=65535)
 
 
 class ScoringSettings(BaseModel):
@@ -138,6 +165,7 @@ class Settings(BaseSettings):
     db: DatabaseSettings = DatabaseSettings()
     kafka: KafkaSettings = KafkaSettings()
     wikimedia: WikimediaSettings = WikimediaSettings()
+    ingestor: IngestorSettings = IngestorSettings()
     scoring: ScoringSettings = ScoringSettings()
     labeler: LabelerSettings = LabelerSettings()
     training: TrainingSettings = TrainingSettings()

@@ -3,7 +3,12 @@ name = "revert-ingestor"
 version = "0.1.0"
 description = "Wikimedia EventStreams -> Redpanda topic edits.raw"
 requires-python = ">=3.12"
-dependencies = ["revert-core"]
+dependencies = [
+    "revert-core",
+    "httpx2>=2.16",            # async streaming HTTP for the SSE client
+    "aiokafka>=0.12",          # asyncio Kafka producer (Redpanda), fits the async SSE loop
+    "prometheus-client>=0.21", # /metrics endpoint (SPEC §13)
+]
 
 [build-system]
 requires = ["hatchling"]

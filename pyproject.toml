@@ -31,6 +31,11 @@ explicit_package_bases = true
 files = ["packages", "services", "migrations"]
 exclude = ["migrations/versions/"]
 
+[[tool.mypy.overrides]]
+# aiokafka ships no type information (no py.typed / stubs).
+module = ["aiokafka", "aiokafka.*"]
+ignore_missing_imports = true
+
 [tool.pydantic-mypy]
 init_forbid_extra = true
 init_typed = true

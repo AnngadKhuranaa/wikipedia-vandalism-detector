@@ -10,3 +10,4 @@ ruff>=0.8
 mypy>=1.13
 pytest>=8.3
 httpx2>=2.16       # required by fastapi/starlette TestClient (httpx is deprecated there)
+anyio>=4.6         # pytest plugin for async tests (already pulled in by httpx2)

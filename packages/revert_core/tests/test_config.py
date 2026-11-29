@@ -21,5 +21,11 @@ def test_user_agent_requires_contact_email() -> None:
     s = Settings(_env_file=None)
     with pytest.raises(ValueError):
         _ = s.wikimedia.user_agent
+    s.wikimedia.contact_email = "you@example.com"  # .env.example placeholder
+    with pytest.raises(ValueError):
+        _ = s.wikimedia.user_agent
     s.wikimedia.contact_email = "dev@example.org"
-    assert s.wikimedia.user_agent == "Revert/0.1 (dev@example.org)"
+    assert s.wikimedia.user_agent == (
+        "Revert/0.1 (https://github.com/AnngadKhuranaa/wikipedia-vandalism-detector; "
+        "dev@example.org)"
+    )

@@ -27,5 +27,6 @@ Revert: real-time English Wikipedia vandalism and edit-war detector. Python serv
 - `source .venv/bin/activate && pip install -r requirements-dev.txt` — editable install of all packages
 - `alembic upgrade head` — apply migrations (TimescaleDB on localhost:5435)
 - `python -m ingestor` / `python -m worker` / `python -m labeler` / `uvicorn api.main:app --reload`
+- Ingestor: metrics at http://localhost:9101/metrics; resume cursor in `.state/ingestor_cursor.json` (delete it to start from live); stream notes in docs/STREAMS.md
 - `cd web && npm run dev`
 - `ruff check . && ruff format --check . && mypy && pytest`

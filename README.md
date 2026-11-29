@@ -58,6 +58,7 @@ cd web && npm run dev                     # http://localhost:3000
 | Redpanda Console | http://localhost:8080 |
 | TimescaleDB | `localhost:5435` (user/pass/db `revert`) |
 | API | http://localhost:8000 |
+| Ingestor metrics | http://localhost:9101/metrics |
 
 TimescaleDB is published on host port **5435** to avoid clashing with other local Postgres instances. Override it with `POSTGRES_PORT`, and update `REVERT_DB__URL` to match.
 
