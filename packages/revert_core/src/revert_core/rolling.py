@@ -154,13 +154,20 @@ class _Series:
         items.sort()
         self.ts = [t for t, _ in items]
         self.rev = [r for _, r in items]
+        # Rev ids are assigned in save order, so they nearly always ascend with ts.
+        # Then the rev_id filter is a bisect too: O(log n) instead of O(window)
+        # (hot pages and bots have thousands of edits per window).
+        self._rev_sorted = all(a < b for a, b in zip(self.rev, self.rev[1:], strict=False))
 
     def prior(self, key: RollingKey, window: timedelta) -> range:
         """Indices with ts in [key.ts - window, key.ts] (rev_id not yet filtered)."""
         return range(bisect_left(self.ts, key.ts - window), bisect_right(self.ts, key.ts))
 
     def count_prior(self, key: RollingKey, window: timedelta) -> int:
-        return sum(1 for i in self.prior(key, window) if self.rev[i] < key.rev_id)
+        idx = self.prior(key, window)
+        if self._rev_sorted:
+            return bisect_left(self.rev, key.rev_id, idx.start, idx.stop) - idx.start
+        return sum(1 for i in idx if self.rev[i] < key.rev_id)
 
 
 class HistoryIndex:

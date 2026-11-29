@@ -5,6 +5,10 @@
 -e ./services/labeler
 -e ./services/api
 
+# ml/: Parquet I/O for training data (bootstrap_dataset.py); also what pandas /
+# LightGBM read Parquet through, so it stays when train.py arrives.
+pyarrow>=18
+
 alembic>=1.14      # schema migrations (CLAUDE.md: schema changes via Alembic)
 ruff>=0.8
 mypy>=1.13

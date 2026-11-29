@@ -56,6 +56,9 @@ class WikimediaSettings(BaseModel):
     backoff_initial_seconds: float = Field(default=1.0, gt=0)
     backoff_max_seconds: float = Field(default=60.0, gt=0)
     max_retries: int = Field(default=5, ge=0)
+    # Action API requests ask to be refused when replica lag exceeds this
+    # (https://www.mediawiki.org/wiki/Manual:Maxlag_parameter); we then back off.
+    maxlag_seconds: int = Field(default=5, ge=1)
 
     @property
     def user_agent(self) -> str:
@@ -165,6 +168,23 @@ class LabelerSettings(BaseModel):
     bootstrap_days: int = Field(default=30, ge=1)
 
 
+class BootstrapSettings(BaseModel):
+    """ml/bootstrap_dataset.py: first training set from the recent changes API (SPEC §8).
+
+    The window length is ``labeler.bootstrap_days``; labels use
+    ``labeler.revert_horizon_hours`` so they mean the same as live labels.
+    """
+
+    output_dir: str = "data/bootstrap"
+    # Rows per API request; 500 is the maximum for a non-bot account.
+    rc_limit: int = Field(default=500, ge=1, le=500)
+    # Pause between consecutive API requests (requests are strictly serial).
+    request_interval_seconds: float = Field(default=0.2, ge=0)
+    # API pages per raw Parquet part; the resume cursor advances once per part,
+    # so at most this many pages are fetched again after an interruption.
+    pages_per_part: int = Field(default=20, ge=1)
+
+
 class TrainingSettings(BaseModel):
     """Evaluation, promotion gate and benchmark (SPEC §8)."""
 
@@ -230,6 +250,7 @@ class Settings(BaseSettings):
     scoring: ScoringSettings = ScoringSettings()
     rules: RuleScoreSettings = RuleScoreSettings()
     labeler: LabelerSettings = LabelerSettings()
+    bootstrap: BootstrapSettings = BootstrapSettings()
     training: TrainingSettings = TrainingSettings()
     edit_war: EditWarSettings = EditWarSettings()
     spike: SpikeSettings = SpikeSettings()

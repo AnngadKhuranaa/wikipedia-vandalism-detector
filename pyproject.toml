@@ -9,6 +9,7 @@ src = [
     "services/worker/src",
     "services/labeler/src",
     "services/api/src",
+    "ml",
 ]
 extend-exclude = ["web", "migrations/versions"]
 
@@ -20,20 +21,20 @@ ignore = []
 "**/tests/**" = ["S101"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["revert_core", "ingestor", "worker", "labeler", "api"]
+known-first-party = ["revert_core", "ingestor", "worker", "labeler", "api", "bootstrap_dataset"]
 
 [tool.mypy]
 python_version = "3.12"
 strict = true
 plugins = ["pydantic.mypy"]
-mypy_path = "packages/revert_core/src:services/ingestor/src:services/worker/src:services/labeler/src:services/api/src"
+mypy_path = "packages/revert_core/src:services/ingestor/src:services/worker/src:services/labeler/src:services/api/src:ml"
 explicit_package_bases = true
-files = ["packages", "services", "migrations"]
+files = ["packages", "services", "migrations", "ml"]
 exclude = ["migrations/versions/"]
 
 [[tool.mypy.overrides]]
-# aiokafka ships no type information (no py.typed / stubs).
-module = ["aiokafka", "aiokafka.*"]
+# aiokafka and pyarrow ship no type information (no py.typed / stubs).
+module = ["aiokafka", "aiokafka.*", "pyarrow", "pyarrow.*"]
 ignore_missing_imports = true
 
 [tool.pydantic-mypy]
@@ -42,4 +43,6 @@ init_typed = true
 
 [tool.pytest.ini_options]
 addopts = "-ra --import-mode=importlib"
-testpaths = ["packages", "services"]
+testpaths = ["packages", "services", "ml"]
+# ml/ holds scripts, not an installed package.
+pythonpath = ["ml"]

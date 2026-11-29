@@ -31,5 +31,6 @@ Revert: real-time English Wikipedia vandalism and edit-war detector. Python serv
 - Worker: metrics at http://localhost:9102/metrics (`worker_consumer_lag_total`, `worker_processing_latency_p95_seconds`, …); replay test: `docker exec revert-redpanda-1 rpk group seek scorers --to start` (worker stopped) -> restart, `worker_edits_duplicate_total` rises, row count does not
 - Scoring: Stage 1 features in `revert_core/features.py` (+ `rolling.py`, SQL and in-memory backends with a parity test), rule score v0 in `revert_core/rules.py` (weights in `RuleScoreSettings`). Watch flags: `docker exec revert-redpanda-1 rpk topic consume edits.flagged -f '%v\n'`; metrics `worker_edits_scored_total`, `worker_flags_published_total`
 - Schema: `alembic check` must report no drift between `revert_core/tables.py` and migrations; worker DB tests use a throwaway `revert_test` database (override with `REVERT_TEST_DB_URL`)
+- Bootstrap dataset: `python ml/bootstrap_dataset.py [fetch|build] [--days N] [--out DIR]` -> `data/bootstrap/{dataset.parquet,report.json,REPORT.md}`; resumable via `fetch_state.json` (rccontinue time cursor); features via `extract_stage1` + `HistoryIndex`, built per UTC day on a trimmed history (equivalence test in `ml/tests`)
 - `cd web && npm run dev`
 - `ruff check . && ruff format --check . && mypy && pytest`

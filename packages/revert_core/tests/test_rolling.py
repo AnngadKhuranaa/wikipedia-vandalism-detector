@@ -147,3 +147,13 @@ def test_other_users_reverted_edit_does_not_count() -> None:
         H(3, at(-10)),  # Alice edited the page, but was not reverted
     ]
     assert counts(history, H(10, at(0))).user_previously_reverted is False
+
+
+def test_counts_when_rev_order_disagrees_with_ts() -> None:
+    """Fast path (rev ids ascend with ts) and fallback (they don't) count the same."""
+    target = H(10, at(0))
+    in_order = [H(5, at(-10)), H(6, at(-5)), H(12, at(-1)), target]  # 12: saved after target
+    out_of_order = [H(5, at(-5)), H(6, at(-10)), H(12, at(-1)), target]  # 6 before 5 in ts
+    for history in (in_order, out_of_order):
+        c = counts(history, target)
+        assert (c.page_edits_short, c.page_edits_long, c.user_edits_recent) == (2, 2, 2)

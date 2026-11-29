@@ -64,6 +64,18 @@ TimescaleDB is published on host port **5435** to avoid clashing with other loca
 
 Stop with `docker compose -f infra/docker-compose.yml down`. Add `-v` to wipe the data volumes.
 
+## Bootstrap training set
+
+The first model trains on the last 30 days of enwiki article edits, pulled from the MediaWiki recent changes API (no database needed):
+
+```bash
+python ml/bootstrap_dataset.py             # fetch (~4.5k requests, ~1.5 h) + build
+python ml/bootstrap_dataset.py build       # recompute features/labels from the raw parts
+python ml/bootstrap_dataset.py --days 0.02 --out /tmp/smoke   # ~30 min smoke run
+```
+
+Output goes to `data/bootstrap/` (gitignored): `dataset.parquet`, `report.json`, `REPORT.md`. The fetch is resumable: interrupt it and run again, and it continues from the cursor in `fetch_state.json`. Delete the folder to start a new window. Labels are the revert proxy from SPEC §8 (VANDALISM = reverted within 48 h). Reverts include good-faith mistakes, so the labels are noisy. Edits younger than 48 h at fetch time stay unlabelled (`label` is null).
+
 ## Configuration
 
 All settings live in [`revert_core/config.py`](packages/revert_core/src/revert_core/config.py) and are overridden through `REVERT_*` environment variables, with `__` for nested groups (e.g. `REVERT_SPIKE__MIN_Z_SCORE=4.0`). See [.env.example](.env.example).
