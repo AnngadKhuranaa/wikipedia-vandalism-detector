@@ -1,0 +1,12 @@
+# Local dev install: python3.12 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
+-e ./packages/revert_core
+-e ./services/ingestor
+-e ./services/worker
+-e ./services/labeler
+-e ./services/api
+
+alembic>=1.14      # schema migrations (CLAUDE.md: schema changes via Alembic)
+ruff>=0.8
+mypy>=1.13
+pytest>=8.3
+httpx2>=2.16       # required by fastapi/starlette TestClient (httpx is deprecated there)

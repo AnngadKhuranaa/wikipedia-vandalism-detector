@@ -1,0 +1,152 @@
+"""Central configuration for every Revert service.
+
+All tunables (thresholds, windows, intervals) live here so nothing is hardcoded
+elsewhere. Values are read from environment variables (and a local `.env` file)
+with the prefix ``REVERT_`` and ``__`` as the nested delimiter, e.g.::
+
+    REVERT_DB__URL=postgresql+psycopg://revert:revert@localhost:5435/revert
+    REVERT_SPIKE__MIN_Z_SCORE=4.0
+"""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from typing import Literal
+
+from pydantic import BaseModel, Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
+
+APP_NAME = "Revert"
+APP_VERSION = "0.1"
+
+
+class DatabaseSettings(BaseModel):
+    url: str = "postgresql+psycopg://revert:revert@localhost:5435/revert"
+    pool_size: int = Field(default=5, ge=1)
+    max_overflow: int = Field(default=10, ge=0)
+    echo: bool = False
+
+
+class KafkaSettings(BaseModel):
+    bootstrap_servers: str = "localhost:19092"
+    topic_raw: str = "edits.raw"
+    topic_flagged: str = "edits.flagged"
+    consumer_group: str = "scorers"
+
+
+class WikimediaSettings(BaseModel):
+    """Wikimedia endpoints and API etiquette (SPEC §13)."""
+
+    contact_email: str = ""
+    eventstreams_url: str = "https://stream.wikimedia.org/v2/stream/recentchange"
+    api_url: str = "https://en.wikipedia.org/w/api.php"
+    wiki: str = "enwiki"
+    namespace: int = 0
+    api_batch_size: int = Field(default=50, ge=1, le=50)
+    request_timeout_seconds: float = Field(default=30.0, gt=0)
+    backoff_initial_seconds: float = Field(default=1.0, gt=0)
+    backoff_max_seconds: float = Field(default=60.0, gt=0)
+    max_retries: int = Field(default=5, ge=0)
+
+    @property
+    def user_agent(self) -> str:
+        """User-Agent required on every Wikimedia request."""
+        if not self.contact_email:
+            raise ValueError(
+                "REVERT_WIKIMEDIA__CONTACT_EMAIL must be set before calling Wikimedia APIs"
+            )
+        return f"{APP_NAME}/{APP_VERSION} ({self.contact_email})"
+
+
+class ScoringSettings(BaseModel):
+    """Two-stage scoring and Stage 1 rolling-window features (SPEC §8)."""
+
+    # Stage 1 score at or above which the diff is fetched and Stage 2 runs.
+    stage2_trigger_threshold: float = Field(default=0.5, ge=0, le=1)
+    # Final score at or above which an edit is flagged. Retuned per model
+    # to hit target_precision on the holdout.
+    flag_threshold: float = Field(default=0.7, ge=0, le=1)
+    target_precision: float = Field(default=0.9, gt=0, le=1)
+    shap_top_k: int = Field(default=5, ge=1)
+    page_edits_short_window_minutes: int = Field(default=15, ge=1)
+    page_edits_long_window_hours: int = Field(default=24, ge=1)
+    user_edits_window_hours: int = Field(default=1, ge=1)
+
+
+class LabelerSettings(BaseModel):
+    """Automatic revert labels (SPEC §6, §8)."""
+
+    interval_minutes: int = Field(default=30, ge=1)
+    # An edit not reverted after this long is labelled OK.
+    revert_horizon_hours: int = Field(default=48, ge=1)
+    bootstrap_days: int = Field(default=30, ge=1)
+
+
+class TrainingSettings(BaseModel):
+    """Evaluation, promotion gate and benchmark (SPEC §8)."""
+
+    # Newest fraction of the time-ordered data used as the holdout.
+    holdout_fraction: float = Field(default=0.2, gt=0, lt=1)
+    precision_at_k: int = Field(default=100, ge=1)
+    # New model is promoted only if PR-AUC >= active PR-AUC + this delta.
+    promotion_min_pr_auc_delta: float = 0.0
+    benchmark_sample_size: int = Field(default=500, ge=1)
+    mlflow_tracking_uri: str = "file:./mlruns"
+
+
+class EditWarSettings(BaseModel):
+    """Edit-war detector (SPEC §9)."""
+
+    min_reverts: int = Field(default=3, ge=1)
+    min_users: int = Field(default=2, ge=2)
+    window_minutes: int = Field(default=60, ge=1)
+    cooldown_minutes: int = Field(default=120, ge=1)
+    check_interval_seconds: int = Field(default=60, ge=1)
+
+
+class SpikeSettings(BaseModel):
+    """Per-page spike detector (SPEC §9)."""
+
+    window_minutes: int = Field(default=15, ge=1)
+    baseline_days: int = Field(default=7, ge=1)
+    min_edit_count: int = Field(default=5, ge=1)
+    min_z_score: float = Field(default=4.0, gt=0)
+    check_interval_seconds: int = Field(default=60, ge=1)
+
+
+class RetentionSettings(BaseModel):
+    """Data retention (SPEC §7)."""
+
+    edits_days: int = Field(default=14, ge=1)
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_prefix="REVERT_",
+        env_nested_delimiter="__",
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    env: Literal["dev", "test", "prod"] = "dev"
+    log_level: LogLevel = "INFO"
+    log_json: bool = False
+
+    db: DatabaseSettings = DatabaseSettings()
+    kafka: KafkaSettings = KafkaSettings()
+    wikimedia: WikimediaSettings = WikimediaSettings()
+    scoring: ScoringSettings = ScoringSettings()
+    labeler: LabelerSettings = LabelerSettings()
+    training: TrainingSettings = TrainingSettings()
+    edit_war: EditWarSettings = EditWarSettings()
+    spike: SpikeSettings = SpikeSettings()
+    retention: RetentionSettings = RetentionSettings()
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """Process-wide settings singleton. Call ``get_settings.cache_clear()`` in tests."""
+    return Settings()

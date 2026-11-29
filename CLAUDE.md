@@ -1,0 +1,31 @@
+# CLAUDE.md — Revert
+
+Read SPEC.md before any task. It is the source of truth for scope, data model, ML design and UI.
+
+## Project
+Revert: real-time English Wikipedia vandalism and edit-war detector. Python services (ingestor, worker, labeler, api) sharing `packages/revert_core`; Redpanda (Kafka API); TimescaleDB; Next.js dashboard in `web/`. Dev and prod both run via docker compose (`infra/`).
+
+## Working rules
+- Do ONLY the task in the current prompt. Do not build other sections of SPEC.md unless asked.
+- Give a short plan (files to create/change) before writing code.
+- Python: type hints everywhere, ruff + mypy clean, pydantic settings for config. No hardcoded thresholds; they live in `revert_core/config.py`.
+- Every Wikimedia request must send the User-Agent from config (`Revert/0.1 (<contact email>)`), use batching, and back off on 429/5xx.
+- Revert never writes to Wikipedia.
+- Writes must be idempotent by rev_id (at-least-once delivery).
+- SQL via SQLAlchemy or parameterized queries only; schema changes via Alembic migrations.
+- ML: time-based splits only (never random split across time). Log every training run to MLflow.
+- Write pytest tests for features, detectors, labeler logic and API routes. Run them before saying a task is done.
+- Do not add dependencies without saying why. Never commit secrets; maintain `.env.example`.
+
+## When finishing a task
+1. Run ruff, mypy and pytest; fix failures.
+2. Summarise what changed, files touched, and how to test manually.
+3. Explain the single most important design decision in 3–5 lines (I must defend it in interviews).
+
+## Commands (fill in as the project grows)
+- `docker compose -f infra/docker-compose.yml up -d` — Redpanda, Redpanda Console, TimescaleDB
+- `source .venv/bin/activate && pip install -r requirements-dev.txt` — editable install of all packages
+- `alembic upgrade head` — apply migrations (TimescaleDB on localhost:5435)
+- `python -m ingestor` / `python -m worker` / `python -m labeler` / `uvicorn api.main:app --reload`
+- `cd web && npm run dev`
+- `ruff check . && ruff format --check . && mypy && pytest`

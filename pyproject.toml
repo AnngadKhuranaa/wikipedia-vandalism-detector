@@ -1,0 +1,40 @@
+# Root tooling config only. The installable packages live in packages/ and services/.
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = [
+    "packages/revert_core/src",
+    "services/ingestor/src",
+    "services/worker/src",
+    "services/labeler/src",
+    "services/api/src",
+]
+extend-exclude = ["web", "migrations/versions"]
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "B", "UP", "SIM", "RUF", "N", "ASYNC", "S"]
+ignore = []
+
+[tool.ruff.lint.per-file-ignores]
+"**/tests/**" = ["S101"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["revert_core", "ingestor", "worker", "labeler", "api"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+plugins = ["pydantic.mypy"]
+mypy_path = "packages/revert_core/src:services/ingestor/src:services/worker/src:services/labeler/src:services/api/src"
+explicit_package_bases = true
+files = ["packages", "services", "migrations"]
+exclude = ["migrations/versions/"]
+
+[tool.pydantic-mypy]
+init_forbid_extra = true
+init_typed = true
+
+[tool.pytest.ini_options]
+addopts = "-ra --import-mode=importlib"
+testpaths = ["packages", "services"]
