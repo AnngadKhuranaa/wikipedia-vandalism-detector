@@ -28,5 +28,7 @@ Revert: real-time English Wikipedia vandalism and edit-war detector. Python serv
 - `alembic upgrade head` — apply migrations (TimescaleDB on localhost:5435)
 - `python -m ingestor` / `python -m worker` / `python -m labeler` / `uvicorn api.main:app --reload`
 - Ingestor: metrics at http://localhost:9101/metrics; resume cursor in `.state/ingestor_cursor.json` (delete it to start from live); stream notes in docs/STREAMS.md
+- Worker: metrics at http://localhost:9102/metrics (`worker_consumer_lag_total`, `worker_processing_latency_p95_seconds`, …); replay test: `docker exec revert-redpanda-1 rpk group seek scorers --to start` (worker stopped) -> restart, `worker_edits_duplicate_total` rises, row count does not
+- Schema: `alembic check` must report no drift between `revert_core/tables.py` and migrations; worker DB tests use a throwaway `revert_test` database (override with `REVERT_TEST_DB_URL`)
 - `cd web && npm run dev`
 - `ruff check . && ruff format --check . && mypy && pytest`

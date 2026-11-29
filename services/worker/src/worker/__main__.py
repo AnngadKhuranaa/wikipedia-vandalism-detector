@@ -1,15 +1,103 @@
-"""Entry point: `python -m worker`."""
+"""Entry point: `python -m worker`.
 
-from revert_core.config import get_settings
+Graceful shutdown: the first SIGINT/SIGTERM asks the loop to stop after the
+batch in flight is written and committed, then the consumer leaves the group
+(so its partitions are reassigned immediately instead of after the session
+timeout). A second signal cancels at once; that is still safe, because anything
+not yet committed is simply redelivered.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import signal
+
+from aiokafka import AIOKafkaConsumer
+from aiokafka.errors import KafkaError
+from prometheus_client import start_http_server
+
+from revert_core.backoff import Backoff
+from revert_core.config import Settings, get_settings
+from revert_core.db import get_engine
 from revert_core.logging import configure_logging, get_logger
+from worker.consumer import Worker
+from worker.store import EditStore
 
 log = get_logger("worker")
+
+
+def build_consumer(settings: Settings) -> AIOKafkaConsumer:
+    k, w = settings.kafka, settings.worker
+    return AIOKafkaConsumer(
+        k.topic_raw,
+        bootstrap_servers=k.bootstrap_servers,
+        group_id=k.consumer_group,
+        client_id="revert-worker",
+        enable_auto_commit=False,  # we commit after the DB write
+        auto_offset_reset=w.auto_offset_reset,
+        session_timeout_ms=w.session_timeout_ms,
+        max_poll_interval_ms=w.max_poll_interval_ms,
+    )
+
+
+async def start_consumer(settings: Settings, stop: asyncio.Event) -> AIOKafkaConsumer | None:
+    """Start the consumer, retrying while the broker is down. None if stopped first."""
+    backoff = Backoff(settings.worker.retry_initial_seconds, settings.worker.retry_max_seconds)
+    while not stop.is_set():
+        consumer = build_consumer(settings)
+        try:
+            await consumer.start()
+            return consumer
+        except KafkaError as exc:
+            await consumer.stop()
+            delay = backoff.next_delay()
+            log.warning("broker unavailable (%r); retrying in %.1fs", exc, delay)
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(stop.wait(), timeout=delay)
+    return None
+
+
+async def _main() -> None:
+    settings = get_settings()
+    if settings.worker.metrics_port:
+        start_http_server(settings.worker.metrics_port)
+        log.info("metrics on http://localhost:%d/metrics", settings.worker.metrics_port)
+
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    main_task = asyncio.current_task()
+
+    def on_signal() -> None:
+        if stop.is_set():
+            log.warning("second signal: cancelling now (uncommitted records will be redelivered)")
+            if main_task is not None:
+                main_task.cancel()
+        else:
+            log.info("shutdown requested; finishing the current batch")
+            stop.set()
+
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        loop.add_signal_handler(sig, on_signal)
+
+    engine = get_engine()
+    consumer = await start_consumer(settings, stop)
+    if consumer is None:
+        return
+    try:
+        await Worker(settings, consumer, EditStore(engine)).run(stop)
+    finally:
+        await consumer.stop()  # leaves the group -> immediate rebalance
+        engine.dispose()
+        log.info("worker stopped")
 
 
 def main() -> None:
     settings = get_settings()
     configure_logging(settings.log_level, settings.log_json)
-    log.info("worker starting (env=%s); not implemented yet", settings.env)
+    log.info("worker starting (env=%s)", settings.env)
+    with contextlib.suppress(asyncio.CancelledError):
+        asyncio.run(_main())
 
 
 if __name__ == "__main__":

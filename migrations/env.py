@@ -7,6 +7,7 @@ from logging.config import fileConfig
 from alembic import context
 from sqlalchemy import create_engine, pool
 
+import revert_core.tables  # noqa: F401  (registers every table on Base.metadata)
 from revert_core.config import get_settings
 from revert_core.db import Base
 
@@ -15,7 +16,8 @@ if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
 target_metadata = Base.metadata
-DB_URL = get_settings().db.url
+# Tests pass an explicit URL (a throwaway database) via config.attributes.
+DB_URL: str = config.attributes.get("db_url") or get_settings().db.url
 
 
 def run_migrations_offline() -> None:

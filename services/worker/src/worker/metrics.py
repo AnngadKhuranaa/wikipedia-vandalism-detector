@@ -1,0 +1,80 @@
+"""Prometheus metrics for the worker (served on REVERT_WORKER__METRICS_PORT).
+
+Counters and histograms are for Prometheus (``rate()``, ``histogram_quantile()``).
+The ``*_per_second`` and ``*_p95_*`` gauges are computed in-process over a
+sliding window so ``/health/system`` can read them from a single scrape,
+without a Prometheus server.
+"""
+
+from __future__ import annotations
+
+import math
+import time
+from collections import deque
+from collections.abc import Callable
+
+from prometheus_client import Counter, Gauge, Histogram
+
+MESSAGES_CONSUMED = Counter("worker_messages_consumed", "Records fetched from edits.raw")
+EDITS_INSERTED = Counter("worker_edits_inserted", "New rows written to edits")
+EDITS_DUPLICATE = Counter(
+    "worker_edits_duplicate", "Edits skipped because the rev_id was already stored (replays)"
+)
+ERRORS = Counter("worker_errors", "Processing errors", ["stage"])  # parse|db|db_row|commit
+BATCH_SIZE = Histogram(
+    "worker_batch_size", "Records per poll batch", buckets=(1, 5, 10, 25, 50, 100, 250, 500, 1000)
+)
+BATCH_DURATION = Histogram(
+    "worker_batch_duration_seconds", "Parse + DB write + offset commit, per batch"
+)
+PROCESSING_LATENCY = Histogram(
+    "worker_processing_latency_seconds",
+    "Per edit: produced to edits.raw -> stored and committed (includes time spent in lag)",
+    buckets=(0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 300, 1800),
+)
+CONSUMER_LAG = Gauge(
+    "worker_consumer_lag", "Records behind the partition high-water mark", ["partition"]
+)
+CONSUMER_LAG_TOTAL = Gauge("worker_consumer_lag_total", "Sum of lag over assigned partitions")
+CONSUMED_PER_SECOND = Gauge("worker_consumed_per_second", "Records consumed/sec, sliding window")
+LATENCY_P95 = Gauge(
+    "worker_processing_latency_p95_seconds", "p95 of processing latency, sliding window"
+)
+LAST_COMMIT_TS = Gauge("worker_last_commit_timestamp_seconds", "Wall time of last offset commit")
+
+
+class SlidingWindow:
+    """Timestamped samples kept for ``window`` seconds: rate and quantiles."""
+
+    def __init__(self, window: float, clock: Callable[[], float] = time.monotonic) -> None:
+        self.window = window
+        self._clock = clock
+        self._samples: deque[tuple[float, float]] = deque()
+        self._started = clock()
+
+    def add(self, value: float, count: int = 1) -> None:
+        now = self._clock()
+        for _ in range(count):
+            self._samples.append((now, value))
+        self._evict(now)
+
+    def _evict(self, now: float) -> None:
+        cutoff = now - self.window
+        while self._samples and self._samples[0][0] < cutoff:
+            self._samples.popleft()
+
+    def rate(self) -> float:
+        """Samples per second over the window (or since start, if shorter)."""
+        now = self._clock()
+        self._evict(now)
+        span = min(self.window, now - self._started)
+        return len(self._samples) / span if span > 0 else 0.0
+
+    def quantile(self, q: float) -> float | None:
+        """Nearest-rank quantile of the values in the window; None if empty."""
+        self._evict(self._clock())
+        if not self._samples:
+            return None
+        values = sorted(v for _, v in self._samples)
+        rank = max(1, math.ceil(q * len(values)))
+        return values[rank - 1]

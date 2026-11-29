@@ -16,11 +16,11 @@ import httpx2
 from aiokafka.errors import KafkaError
 
 from ingestor import metrics
-from ingestor.backoff import Backoff
 from ingestor.cursor import CursorStore
 from ingestor.events import NormalisationError, is_wanted, normalise
 from ingestor.producer import EditSink
 from ingestor.sse import SSEEvent, StreamHTTPError, iter_sse
+from revert_core.backoff import Backoff
 from revert_core.config import Settings
 from revert_core.logging import get_logger
 

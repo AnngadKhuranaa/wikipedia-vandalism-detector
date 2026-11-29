@@ -87,6 +87,26 @@ class IngestorSettings(BaseModel):
     metrics_port: int = Field(default=9101, ge=0, le=65535)
 
 
+class WorkerSettings(BaseModel):
+    """edits.raw consumer (SPEC §6.2)."""
+
+    # Upper bound on records per poll; one poll = one DB transaction = one commit.
+    # Capped so one multi-row INSERT stays under Postgres' 65535 bind parameters.
+    batch_max_records: int = Field(default=500, ge=1, le=3000)
+    # How long a poll waits for records; also how quickly shutdown is noticed.
+    poll_timeout_ms: int = Field(default=1_000, ge=1)
+    # Only used when the group has no committed offset yet.
+    auto_offset_reset: Literal["earliest", "latest"] = "earliest"
+    session_timeout_ms: int = Field(default=30_000, ge=1)
+    max_poll_interval_ms: int = Field(default=300_000, ge=1)
+    # Retry backoff while the database or the broker is unavailable.
+    retry_initial_seconds: float = Field(default=0.5, gt=0)
+    retry_max_seconds: float = Field(default=30.0, gt=0)
+    # Window for the consumed/sec and p95 latency gauges.
+    metrics_window_seconds: float = Field(default=60.0, gt=0)
+    metrics_port: int = Field(default=9102, ge=0, le=65535)
+
+
 class ScoringSettings(BaseModel):
     """Two-stage scoring and Stage 1 rolling-window features (SPEC §8)."""
 
@@ -144,8 +164,14 @@ class SpikeSettings(BaseModel):
 
 
 class RetentionSettings(BaseModel):
-    """Data retention (SPEC §7)."""
+    """Data retention (SPEC §7).
 
+    Read by the schema migration when it installs the Timescale retention
+    policies; changing it later needs a new migration (or
+    ``remove_retention_policy`` + ``add_retention_policy``).
+    """
+
+    # Raw edits and their scores. Aggregates and labelled rows are kept longer.
     edits_days: int = Field(default=14, ge=1)
 
 
@@ -166,6 +192,7 @@ class Settings(BaseSettings):
     kafka: KafkaSettings = KafkaSettings()
     wikimedia: WikimediaSettings = WikimediaSettings()
     ingestor: IngestorSettings = IngestorSettings()
+    worker: WorkerSettings = WorkerSettings()
     scoring: ScoringSettings = ScoringSettings()
     labeler: LabelerSettings = LabelerSettings()
     training: TrainingSettings = TrainingSettings()

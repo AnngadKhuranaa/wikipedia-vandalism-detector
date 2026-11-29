@@ -13,9 +13,9 @@ import pytest
 from aiokafka.errors import KafkaConnectionError, KafkaError
 
 from ingestor.app import Ingestor
-from ingestor.backoff import Backoff
 from ingestor.cursor import CursorStore
 from ingestor.sse import SSEEvent, SSEParser, StreamHTTPError, iter_sse
+from revert_core.backoff import Backoff
 from revert_core.config import Settings
 from revert_core.models import Edit
 
