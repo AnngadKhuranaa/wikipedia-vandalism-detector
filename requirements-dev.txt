@@ -1,5 +1,5 @@
 # Local dev install: python3.12 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
--e ./packages/revert_core
+-e ./packages/revert_core[ml]
 -e ./services/ingestor
 -e ./services/worker
 -e ./services/labeler
@@ -8,6 +8,12 @@
 # ml/: Parquet I/O for training data (bootstrap_dataset.py); also what pandas /
 # LightGBM read Parquet through, so it stays when train.py arrives.
 pyarrow>=18
+
+# ml/train.py (SPEC §4 ML stack). LightGBM itself comes with revert_core[ml].
+# macOS: LightGBM needs the OpenMP runtime (`brew install libomp`).
+pandas>=2.2          # dataset assembly (bootstrap Parquet + DB rows), per-day metrics
+scikit-learn>=1.5    # PR-AUC / ROC-AUC / PR curve, standard and well-tested
+mlflow-skinny>=3.0   # run tracking + model registry, without the server/UI extras
 
 alembic>=1.14      # schema migrations (CLAUDE.md: schema changes via Alembic)
 ruff>=0.8

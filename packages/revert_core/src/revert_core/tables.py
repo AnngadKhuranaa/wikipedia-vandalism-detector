@@ -252,6 +252,14 @@ class SpikeRow(Base):
 
 
 class ModelVersionRow(Base):
+    """A trained model (ml/train.py). The worker scores with the ``is_active`` one.
+
+    The model itself (LightGBM text format) lives in ``model_text``, so the
+    worker needs no filesystem shared with training, and promoting a model is
+    one transaction: the worker can never see an active version it cannot load.
+    MLflow keeps the same model plus the full run (``mlflow_run_id``).
+    """
+
     __tablename__ = "model_versions"
 
     version: Mapped[str] = mapped_column(Text, primary_key=True)
@@ -260,6 +268,17 @@ class ModelVersionRow(Base):
     metrics: Mapped[dict[str, Any]] = mapped_column(JSONB)
     is_active: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
     benchmark: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    # Serving parameters (revert_core.model.Stage1Model).
+    threshold: Mapped[float | None] = mapped_column(Double)  # flag if probability >= this
+    # Platt scaling: P(vandalism) = sigmoid(logit_scale * raw + logit_offset).
+    logit_scale: Mapped[float | None] = mapped_column(Double)
+    logit_offset: Mapped[float | None] = mapped_column(Double)
+    feature_version: Mapped[int | None] = mapped_column(Integer)
+    feature_names: Mapped[list[str] | None] = mapped_column(ARRAY(Text))
+    model_text: Mapped[str | None] = mapped_column(Text)  # large: never select it in lists
+    mlflow_run_id: Mapped[str | None] = mapped_column(Text)
+    # Promotion gate decision: promoted, reason, incumbent and both PR-AUCs.
+    promotion: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
 
     __table_args__ = (
         # Exactly zero or one active model.

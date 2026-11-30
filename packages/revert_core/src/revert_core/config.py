@@ -108,6 +108,9 @@ class WorkerSettings(BaseModel):
     # Window for the consumed/sec and p95 latency gauges.
     metrics_window_seconds: float = Field(default=60.0, gt=0)
     metrics_port: int = Field(default=9102, ge=0, le=65535)
+    # How often the active model version is looked up (hot reload after a
+    # promotion). The check runs before a batch is scored, so it is free when idle.
+    model_poll_seconds: float = Field(default=30.0, gt=0)
 
 
 class ScoringSettings(BaseModel):
@@ -115,9 +118,9 @@ class ScoringSettings(BaseModel):
 
     # Stage 1 score at or above which the diff is fetched and Stage 2 runs.
     stage2_trigger_threshold: float = Field(default=0.5, ge=0, le=1)
-    # Final score at or above which an edit is flagged. Retuned per model
-    # to hit target_precision on the holdout.
-    flag_threshold: float = Field(default=0.7, ge=0, le=1)
+    # Flag threshold of a trained model: ml/train.py picks the lowest validation
+    # threshold with at least this precision and stores it per model
+    # (model_versions.threshold); the rule score has its own (rules.flag_threshold).
     target_precision: float = Field(default=0.9, gt=0, le=1)
     shap_top_k: int = Field(default=5, ge=1)
     page_edits_short_window_minutes: int = Field(default=15, ge=1)
@@ -137,7 +140,7 @@ class RuleScoreSettings(BaseModel):
 
     model_version: str = "rules-v0"
     # Rule scores are not calibrated probabilities, so they get their own
-    # threshold instead of scoring.flag_threshold.
+    # threshold instead of a trained one.
     flag_threshold: float = Field(default=0.6, ge=0, le=1)
 
     anon_weight: float = 0.30
@@ -192,15 +195,59 @@ class BootstrapSettings(BaseModel):
 
 
 class TrainingSettings(BaseModel):
-    """Evaluation, promotion gate and benchmark (SPEC §8)."""
+    """ml/train.py: Stage 1 training, evaluation, promotion gate, benchmark (SPEC §8).
+
+    Time-based split of the time-ordered dataset (never random):
+    ``[ train | validation | holdout ]``, oldest to newest. Validation drives
+    early stopping and the flag threshold; the holdout is only used to report
+    metrics and for the promotion gate, so its numbers are out-of-sample.
+    """
 
     # Newest fraction of the time-ordered data used as the holdout.
     holdout_fraction: float = Field(default=0.2, gt=0, lt=1)
+    # Fraction just before the holdout: early stopping + threshold choice.
+    validation_fraction: float = Field(default=0.1, gt=0, lt=1)
     precision_at_k: int = Field(default=100, ge=1)
     # New model is promoted only if PR-AUC >= active PR-AUC + this delta.
     promotion_min_pr_auc_delta: float = 0.0
     benchmark_sample_size: int = Field(default=500, ge=1)
-    mlflow_tracking_uri: str = "file:./mlruns"
+
+    # MLflow 3 refuses the plain file store, so tracking + registry use SQLite;
+    # artifacts (the model, the report) stay plain files.
+    mlflow_tracking_uri: str = "sqlite:///mlflow.db"
+    mlflow_artifact_location: str = "mlartifacts"
+    mlflow_experiment: str = "revert-stage1"
+    mlflow_registered_model: str = "revert-stage1"
+    # Local copy of each run's report + metrics: <output_dir>/<version>/.
+    output_dir: str = "data/models"
+
+    # Bootstrap rows with less fetched history than this have undercounted
+    # rolling counts (warm-up, see the bootstrap report) and are left out.
+    bootstrap_min_history_hours: float = Field(default=24.0, ge=0)
+    # Refuse to train on fewer positives than this in the training slice.
+    min_train_positives: int = Field(default=50, ge=1)
+
+    # Flag threshold: lowest validation threshold with precision >=
+    # scoring.target_precision that flags at least this many validation edits
+    # (precision over a handful of edits is noise). If no threshold reaches the
+    # target, the most precise one with that many flags is used instead.
+    threshold_min_flags: int = Field(default=50, ge=1)
+    calibration_bins: int = Field(default=10, ge=2)
+
+    # LightGBM. Class imbalance: positive-class weight. None = try 1,
+    # sqrt(n_neg / n_pos) and n_neg / n_pos and keep the best validation PR-AUC;
+    # a number fixes it. Weighting distorts the scores, so they are mapped back
+    # to probabilities by Platt scaling (sigmoid(a * raw + b)) fitted on validation.
+    scale_pos_weight: float | None = Field(default=None, gt=0)
+    num_leaves: int = Field(default=31, ge=2)
+    learning_rate: float = Field(default=0.05, gt=0)
+    max_rounds: int = Field(default=2_000, ge=1)
+    early_stopping_rounds: int = Field(default=100, ge=1)
+    min_child_samples: int = Field(default=100, ge=1)
+    feature_fraction: float = Field(default=0.9, gt=0, le=1)
+    bagging_fraction: float = Field(default=0.8, gt=0, le=1)
+    lambda_l2: float = Field(default=1.0, ge=0)
+    seed: int = 42
 
 
 class EditWarSettings(BaseModel):

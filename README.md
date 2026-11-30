@@ -71,12 +71,24 @@ Stop with `docker compose -f infra/docker-compose.yml down`. Add `-v` to wipe th
 The first model trains on the last 30 days of enwiki article edits, pulled from the MediaWiki recent changes API (no database needed):
 
 ```bash
-python ml/bootstrap_dataset.py             # fetch (~4.5k requests, ~1.5 h) + build
+python ml/bootstrap_dataset.py             # fetch (~6.5k requests, ~5-6 h at the API's pace) + build
 python ml/bootstrap_dataset.py build       # recompute features/labels from the raw parts
 python ml/bootstrap_dataset.py --days 0.02 --out /tmp/smoke   # ~30 min smoke run
 ```
 
 Output goes to `data/bootstrap/` (gitignored): `dataset.parquet`, `report.json`, `REPORT.md`. The fetch is resumable: interrupt it and run again, and it continues from the cursor in `fetch_state.json`. Delete the folder to start a new window. Labels are the revert proxy from SPEC §8 (VANDALISM = reverted within 48 h). Reverts include good-faith mistakes, so the labels are noisy. Edits younger than 48 h at fetch time stay unlabelled (`label` is null).
+
+## Train the Stage 1 model
+
+```bash
+brew install libomp                        # macOS only: LightGBM's OpenMP runtime
+python ml/train.py                         # bootstrap + training_examples + reviewer labels
+python ml/train.py --no-promote            # record the version, never activate it
+```
+
+Prints an evaluation report (also saved to `data/models/<version>/REPORT.md`): time-based train / validation / holdout split, PR-AUC, precision@100 per day, recall at the threshold, calibration, comparison with rules-v0 and the active model, mean |SHAP| feature importance. The threshold is chosen on validation for `REVERT_SCORING__TARGET_PRECISION`. The new version becomes active only if its holdout PR-AUC is at least the active model's on the same holdout (rules-v0 if there is none). Every run goes to MLflow (`mlflow.db` + `mlartifacts/`, gitignored) and to `model_versions`.
+
+The worker picks up a newly active model within `REVERT_WORKER__MODEL_POLL_SECONDS` (default 30 s) without a restart, and falls back to rules-v0 if no model is active. To roll back, activate an older version: `UPDATE model_versions SET is_active = (version = '<old>')`.
 
 ## Configuration
 

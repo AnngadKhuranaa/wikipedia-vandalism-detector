@@ -56,3 +56,28 @@ def db_engine() -> Iterator[Engine]:
     engine = create_engine(url)
     yield engine
     engine.dispose()
+
+
+@pytest.fixture(scope="session")
+def stage1_model_text() -> str:
+    """A small real LightGBM model on the Stage 1 features (anon + blanking = bad)."""
+    import lightgbm as lgb
+    import numpy as np
+
+    from revert_core.features import FEATURE_NAMES
+
+    rng = np.random.default_rng(0)
+    n = 2_000
+    x = np.zeros((n, len(FEATURE_NAMES)))
+    col = {name: i for i, name in enumerate(FEATURE_NAMES)}
+    x[:, col["user_is_anon"]] = rng.integers(0, 2, n)
+    x[:, col["relative_change"]] = rng.uniform(-1, 1, n)
+    x[:, col["comment_length"]] = rng.integers(0, 80, n)
+    logit = -3 + 2 * x[:, col["user_is_anon"]] - 3 * x[:, col["relative_change"]]
+    y = (rng.uniform(size=n) < 1 / (1 + np.exp(-logit))).astype(int)
+    booster = lgb.train(
+        {"objective": "binary", "verbose": -1, "num_leaves": 7, "seed": 0},
+        lgb.Dataset(x, y, feature_name=list(FEATURE_NAMES)),
+        num_boost_round=30,
+    )
+    return str(booster.model_to_string())

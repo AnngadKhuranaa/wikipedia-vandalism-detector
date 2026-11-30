@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Consumes edits.raw: features, scoring, storage, detectors"
 requires-python = ">=3.12"
 dependencies = [
-    "revert-core",
+    "revert-core[ml]",         # serves the active LightGBM model (revert_core.model)
     "aiokafka>=0.12",          # asyncio Kafka consumer; same client as the ingestor
     "prometheus-client>=0.21", # /metrics endpoint (SPEC §13)
 ]

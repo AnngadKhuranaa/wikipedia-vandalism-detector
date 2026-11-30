@@ -12,6 +12,14 @@ dependencies = [
     "httpx2>=2.16",
 ]
 
+[project.optional-dependencies]
+# revert_core.model (serving the Stage 1 model): only the worker and ml/ need it,
+# so the ingestor / labeler / API images stay free of LightGBM.
+ml = [
+    "lightgbm>=4.5",  # Stage 1 model (SPEC §4); native TreeSHAP via pred_contrib
+    "numpy>=1.26",
+]
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"

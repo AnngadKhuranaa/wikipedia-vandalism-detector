@@ -47,6 +47,13 @@ LATENCY_P95 = Gauge(
     "worker_processing_latency_p95_seconds", "p95 of processing latency, sliding window"
 )
 LAST_COMMIT_TS = Gauge("worker_last_commit_timestamp_seconds", "Wall time of last offset commit")
+MODEL_INFO = Gauge(
+    "worker_model_info", "1 for the model version scoring edits (rules-v0 = fallback)", ["version"]
+)
+MODEL_RELOADS = Counter("worker_model_reloads", "Active model (re)loaded from model_versions")
+MODEL_LOAD_ERRORS = Counter(
+    "worker_model_load_errors", "Active model could not be loaded; previous scorer kept"
+)
 
 
 class SlidingWindow:

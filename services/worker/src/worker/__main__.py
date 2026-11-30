@@ -21,9 +21,10 @@ from revert_core.backoff import Backoff
 from revert_core.config import Settings, get_settings
 from revert_core.db import get_engine
 from revert_core.logging import configure_logging, get_logger
-from worker.consumer import Worker
+from worker.consumer import TRANSIENT_DB_ERRORS, Worker
+from worker.models import ActiveModelSource
 from worker.publisher import KafkaFlagPublisher
-from worker.scoring import RuleScoreStore
+from worker.scoring import ScoreStore
 from worker.store import EditStore
 
 log = get_logger("worker")
@@ -107,8 +108,13 @@ async def _main() -> None:
     if consumer is None:
         await publisher.stop()
         return
-    scorer = RuleScoreStore(engine, settings)
-    log.info("scoring with %s", scorer.model_version)
+    models = ActiveModelSource(engine, settings)
+    try:
+        models.current()  # load the active model now, not on the first batch
+    except TRANSIENT_DB_ERRORS as exc:
+        log.warning("database unavailable (%s); model lookup retried per batch", exc)
+    log.info("scoring with %s", models.model_version)
+    scorer = ScoreStore(engine, settings, models)
     try:
         await Worker(settings, consumer, EditStore(engine), scorer, publisher).run(stop)
     finally:

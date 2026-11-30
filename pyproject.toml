@@ -21,7 +21,9 @@ ignore = []
 "**/tests/**" = ["S101"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["revert_core", "ingestor", "worker", "labeler", "api", "bootstrap_dataset"]
+known-first-party = [
+    "revert_core", "ingestor", "worker", "labeler", "api", "bootstrap_dataset", "train",
+]
 
 [tool.mypy]
 python_version = "3.12"
@@ -34,7 +36,8 @@ exclude = ["migrations/versions/"]
 
 [[tool.mypy.overrides]]
 # aiokafka and pyarrow ship no type information (no py.typed / stubs).
-module = ["aiokafka", "aiokafka.*", "pyarrow", "pyarrow.*"]
+# pandas / scikit-learn: no py.typed (pandas-stubs is not worth another dependency).
+module = ["aiokafka", "aiokafka.*", "pyarrow", "pyarrow.*", "pandas", "pandas.*", "sklearn", "sklearn.*"]
 ignore_missing_imports = true
 
 [tool.pydantic-mypy]
