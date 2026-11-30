@@ -16,15 +16,19 @@ import signal
 from aiokafka import AIOKafkaConsumer
 from aiokafka.errors import KafkaError
 from prometheus_client import start_http_server
+from sqlalchemy import Engine
 
 from revert_core.backoff import Backoff
 from revert_core.config import Settings, get_settings
 from revert_core.db import get_engine
 from revert_core.logging import configure_logging, get_logger
 from worker.consumer import TRANSIENT_DB_ERRORS, Worker
+from worker.detectors import DetectorLoop, sync_publisher
+from worker.edit_wars import EditWarDetector
 from worker.models import ActiveModelSource
-from worker.publisher import KafkaFlagPublisher
+from worker.publisher import KafkaPublisher
 from worker.scoring import ScoreStore
+from worker.spikes import SpikeDetector
 from worker.store import EditStore
 
 log = get_logger("worker")
@@ -61,11 +65,11 @@ async def start_consumer(settings: Settings, stop: asyncio.Event) -> AIOKafkaCon
     return None
 
 
-async def start_publisher(settings: Settings, stop: asyncio.Event) -> KafkaFlagPublisher | None:
-    """Start the edits.flagged producer, retrying while the broker is down."""
+async def start_publisher(settings: Settings, stop: asyncio.Event) -> KafkaPublisher | None:
+    """Start the producer (edits.flagged + detections.*), retrying while the broker is down."""
     backoff = Backoff(settings.worker.retry_initial_seconds, settings.worker.retry_max_seconds)
     while not stop.is_set():
-        publisher = KafkaFlagPublisher(settings.kafka)
+        publisher = KafkaPublisher(settings.kafka)
         try:
             await publisher.start()
             return publisher
@@ -76,6 +80,23 @@ async def start_publisher(settings: Settings, stop: asyncio.Event) -> KafkaFlagP
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(stop.wait(), timeout=delay)
     return None
+
+
+def build_detectors(
+    settings: Settings, engine: Engine, publisher: KafkaPublisher, loop: asyncio.AbstractEventLoop
+) -> list[DetectorLoop]:
+    """Edit-war and spike detectors on their timers (SPEC §6.3, §9)."""
+    timeout = settings.kafka.producer_request_timeout_ms / 1000 * 2
+    wars = EditWarDetector(
+        engine, settings, sync_publisher(loop, publisher.publish_edit_wars, timeout)
+    )
+    spikes = SpikeDetector(
+        engine, settings, sync_publisher(loop, publisher.publish_spikes, timeout)
+    )
+    return [
+        DetectorLoop(wars, settings.edit_war.check_interval_seconds),
+        DetectorLoop(spikes, settings.spike.check_interval_seconds),
+    ]
 
 
 async def _main() -> None:
@@ -115,8 +136,16 @@ async def _main() -> None:
         log.warning("database unavailable (%s); model lookup retried per batch", exc)
     log.info("scoring with %s", models.model_version)
     scorer = ScoreStore(engine, settings, models)
+    detectors = build_detectors(settings, engine, publisher, loop)
     try:
-        await Worker(settings, consumer, EditStore(engine), scorer, publisher).run(stop)
+        # The consumer and the detector timers share the event loop and the
+        # producer; each detector run happens in a worker thread.
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(
+                Worker(settings, consumer, EditStore(engine), scorer, publisher).run(stop)
+            )
+            for detector in detectors:
+                tasks.create_task(detector.run(stop))
     finally:
         await consumer.stop()  # leaves the group -> immediate rebalance
         await publisher.stop()  # flushes anything still pending

@@ -88,3 +88,49 @@ class FlaggedEdit(BaseModel):
     stage2_score: float | None = None
     final_score: float
     top_features: list[FeatureContribution]
+
+
+EditWarStatus = Literal["ACTIVE", "COOLED"]
+
+
+class EditWarEvent(BaseModel):
+    """A new or changed edit war, as produced to ``detections.edit_wars`` (key = page_id).
+
+    Each message is a full snapshot of the ``edit_wars`` row, so consumers just
+    upsert by ``id``. Delivery is at-least-once (a run whose commit failed after
+    publishing is redone), which is harmless for snapshots.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    schema_version: Literal[1] = 1
+    change: Literal["new", "updated", "cooled"]
+    id: int
+    page_id: int
+    page_title: str
+    users: list[str]
+    revert_count: int
+    started_at: AwareDatetime
+    last_activity_at: AwareDatetime
+    status: EditWarStatus
+
+
+class SpikeEvent(BaseModel):
+    """A new or grown spike, as produced to ``detections.spikes`` (key = page_id).
+
+    Full snapshot of the ``spikes`` row; consumers upsert by ``id`` (or by
+    ``(page_id, window_start)``). At-least-once, like ``EditWarEvent``.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    schema_version: Literal[1] = 1
+    change: Literal["new", "updated"]
+    id: int
+    page_id: int
+    page_title: str
+    window_start: AwareDatetime
+    edit_count: int
+    baseline_mean: float
+    z_score: float
+    detected_at: AwareDatetime

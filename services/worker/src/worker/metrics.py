@@ -55,6 +55,21 @@ MODEL_LOAD_ERRORS = Counter(
     "worker_model_load_errors", "Active model could not be loaded; previous scorer kept"
 )
 
+# detector: edit_wars|spikes; outcome: ok|db_unavailable|publish_failed|error
+DETECTOR_RUNS = Counter("worker_detector_runs", "Detector runs", ["detector", "outcome"])
+DETECTOR_DURATION = Histogram(
+    "worker_detector_duration_seconds",
+    "One detector run (load, detect, write, publish)",
+    ["detector"],
+)
+# change: new|updated|cooled
+DETECTIONS_PUBLISHED = Counter(
+    "worker_detections_published",
+    "Edit-war / spike changes produced to detections.* (a rolled-back run publishes again)",
+    ["detector", "change"],
+)
+EDIT_WARS_ACTIVE = Gauge("worker_edit_wars_active", "ACTIVE rows in edit_wars after the last run")
+
 
 class SlidingWindow:
     """Timestamped samples kept for ``window`` seconds: rate and quantiles."""

@@ -33,6 +33,9 @@ class KafkaSettings(BaseModel):
     bootstrap_servers: str = "localhost:19092"
     topic_raw: str = "edits.raw"
     topic_flagged: str = "edits.flagged"
+    # Detector output for the API's WebSocket channels (SPEC §10).
+    topic_edit_wars: str = "detections.edit_wars"
+    topic_spikes: str = "detections.spikes"
     consumer_group: str = "scorers"
     # Partitions for topics the services create themselves (keyed by page id).
     topic_partitions: int = Field(default=6, ge=1)
@@ -251,7 +254,12 @@ class TrainingSettings(BaseModel):
 
 
 class EditWarSettings(BaseModel):
-    """Edit-war detector (SPEC §9)."""
+    """Edit-war detector (SPEC §9).
+
+    A war = at least ``min_reverts`` reverts on one page within
+    ``window_minutes`` among at least ``min_users`` users who revert *each
+    other*; it cools after ``cooldown_minutes`` without such a revert.
+    """
 
     min_reverts: int = Field(default=3, ge=1)
     min_users: int = Field(default=2, ge=2)
@@ -267,6 +275,9 @@ class SpikeSettings(BaseModel):
     baseline_days: int = Field(default=7, ge=1)
     min_edit_count: int = Field(default=5, ge=1)
     min_z_score: float = Field(default=4.0, gt=0)
+    # Floor on the baseline standard deviation. A page that is never edited has
+    # std 0 (z would be infinite); with the floor, z ~ edits above the mean.
+    min_std: float = Field(default=1.0, gt=0)
     check_interval_seconds: int = Field(default=60, ge=1)
 
 
