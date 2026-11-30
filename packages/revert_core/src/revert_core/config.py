@@ -13,7 +13,7 @@ from __future__ import annotations
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
@@ -281,6 +281,58 @@ class SpikeSettings(BaseModel):
     check_interval_seconds: int = Field(default=60, ge=1)
 
 
+class ApiSettings(BaseModel):
+    """FastAPI REST + WebSocket service (SPEC §10)."""
+
+    # HS256 signing key for reviewer JWTs. Required when env=prod; in dev an
+    # empty value means a random per-process key (tokens die on restart).
+    jwt_secret: SecretStr = SecretStr("")
+    jwt_ttl_minutes: int = Field(default=720, ge=1)
+    # Browser origins allowed by CORS (the Vercel dashboard in prod).
+    cors_origins: list[str] = ["http://localhost:3000"]
+
+    # Live feed / flags paging.
+    live_default_limit: int = Field(default=50, ge=1)
+    max_limit: int = Field(default=500, ge=1)
+    # How far back the live feed and the flag list look (chunk exclusion).
+    live_lookback_hours: int = Field(default=24, ge=1)
+    flags_lookback_days: int = Field(default=14, ge=1)
+
+    # Trending (screen 4): spikes from the last N hours, top pages over the
+    # last N minutes, sparklines of N 15-minute buckets.
+    trending_spike_hours: int = Field(default=6, ge=1)
+    trending_limit: int = Field(default=20, ge=1)
+    top_pages_minutes: int = Field(default=60, ge=15)
+    sparkline_buckets: int = Field(default=24, ge=2)
+    analytics_max_days: int = Field(default=30, ge=1)
+
+    # Diffs from the MediaWiki compare API: cached (a revision pair never
+    # changes), few concurrent requests, short retries (a person is waiting).
+    diff_cache_size: int = Field(default=512, ge=0)
+    diff_max_concurrency: int = Field(default=2, ge=1)
+    diff_timeout_seconds: float = Field(default=10.0, gt=0)
+    diff_max_retries: int = Field(default=2, ge=0)
+
+    # /health/system scrapes these Prometheus endpoints.
+    metrics_targets: dict[str, str] = {
+        "ingestor": "http://localhost:9101/metrics",
+        "worker": "http://localhost:9102/metrics",
+        "labeler": "http://localhost:9103/metrics",
+    }
+    metrics_timeout_seconds: float = Field(default=2.0, gt=0)
+
+    # WebSocket /ws/live. The feed consumer has its own group so it never
+    # takes partitions from the worker's "scorers". Every API replica needs a
+    # distinct group (each one must see every message).
+    ws_consumer_group: str = "api-live"
+    ws_client_queue_size: int = Field(default=256, ge=1)
+    ws_health_interval_seconds: float = Field(default=5.0, gt=0)
+    ws_dedupe_size: int = Field(default=10_000, ge=0)
+
+    # POST /models/train runs this script with the API's Python.
+    train_script: str = "ml/train.py"
+
+
 class RetentionSettings(BaseModel):
     """Data retention (SPEC §7).
 
@@ -319,6 +371,7 @@ class Settings(BaseSettings):
     edit_war: EditWarSettings = EditWarSettings()
     spike: SpikeSettings = SpikeSettings()
     retention: RetentionSettings = RetentionSettings()
+    api: ApiSettings = ApiSettings()
 
 
 @lru_cache(maxsize=1)

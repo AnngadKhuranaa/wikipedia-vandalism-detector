@@ -7,6 +7,10 @@ dependencies = [
     "revert-core",
     "fastapi>=0.115",
     "uvicorn[standard]>=0.32",
+    "aiokafka>=0.12",           # /ws/live feed consumer; same client as ingestor/worker
+    "prometheus-client>=0.21",  # /metrics + parsing the services' metrics for /health/system
+    "pyjwt>=2.10",              # reviewer bearer tokens (HS256); small, no crypto backend needed
+    "nh3>=0.2.18",              # sanitising MediaWiki diff HTML (ammonia; bleach is deprecated)
 ]
 
 [build-system]
