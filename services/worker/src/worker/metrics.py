@@ -56,6 +56,27 @@ MODEL_LOAD_ERRORS = Counter(
 )
 
 # detector: edit_wars|spikes; outcome: ok|db_unavailable|publish_failed|error
+# Stage 2 (diff text). The API cost of Stage 2 is rate(worker_stage2_api_requests_total[1h]).
+STAGE2_EDITS = Counter(
+    "worker_stage2_edits",
+    "Edits at or above the Stage 2 trigger, by outcome "
+    "(scored | unavailable = revision text gone | error = API failed | disabled = no client)",
+    ["outcome"],
+)
+STAGE2_API_REQUESTS = Counter(
+    "worker_stage2_api_requests", "MediaWiki requests made for Stage 2 revision texts"
+)
+STAGE2_REVISIONS_FETCHED = Counter(
+    "worker_stage2_revisions_fetched", "Revision texts downloaded for Stage 2"
+)
+STAGE2_CONTENT_CACHE_HITS = Counter(
+    "worker_stage2_content_cache_hits", "Revision texts served from the in-memory cache"
+)
+STAGE2_FETCH_SECONDS = Histogram(
+    "worker_stage2_fetch_seconds",
+    "Time to get the diffs of one batch's Stage 2 edits",
+    buckets=(0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60),
+)
 DETECTOR_RUNS = Counter("worker_detector_runs", "Detector runs", ["detector", "outcome"])
 DETECTOR_DURATION = Histogram(
     "worker_detector_duration_seconds",

@@ -3,8 +3,10 @@
 Before each batch, ``current()`` returns the scorer to use. At most every
 ``worker.model_poll_seconds`` it asks the database which ``model_versions`` row
 is active (a tiny indexed query) and, only if the version changed, loads that
-row's model. So a promotion by ml/train.py reaches every worker within one poll
-interval, without a restart and without a filesystem shared with training.
+row's model. So a promotion by ml/train.py (or ml/train_stage2.py) reaches every
+worker within one poll interval, without a restart and without a filesystem
+shared with training. A row with a ``stage2_model`` is served as a two-stage
+model (``revert_core.stage2.load_scorer``).
 
 Failure handling:
 - No active row -> rule score v0 (also how a model is rolled back: deactivate it).
@@ -26,6 +28,7 @@ from sqlalchemy import Engine, select
 from revert_core.config import Settings
 from revert_core.logging import get_logger
 from revert_core.model import IncompatibleModelError, Stage1Model
+from revert_core.stage2 import TwoStageModel, load_scorer
 from revert_core.tables import ModelVersionRow
 from worker import metrics
 from worker.scoring import BatchScorer, RuleBatchScorer
@@ -39,6 +42,7 @@ _ARTIFACT_COLUMNS = (
     ModelVersionRow.logit_scale,
     ModelVersionRow.logit_offset,
     ModelVersionRow.feature_version,
+    ModelVersionRow.stage2_model,
 )
 
 
@@ -55,7 +59,7 @@ class ActiveModelSource:
         self.top_k = settings.scoring.shap_top_k
         self.fallback = fallback or RuleBatchScorer.from_settings(settings)
         self._clock = clock
-        self._model: Stage1Model | None = None
+        self._model: Stage1Model | TwoStageModel | None = None
         self._failed: set[str] = set()  # versions that would not load
         self._checked_at: float | None = None
         self._serving: str | None = None
@@ -96,7 +100,7 @@ class ActiveModelSource:
                 select(*_ARTIFACT_COLUMNS).where(ModelVersionRow.version == active)
             ).one()
         try:
-            model = Stage1Model.from_row(row, top_k=self.top_k)
+            model = load_scorer(row, top_k=self.top_k)
         except IncompatibleModelError as exc:
             self._failed.add(active)
             metrics.MODEL_LOAD_ERRORS.inc()
@@ -112,9 +116,10 @@ class ActiveModelSource:
         metrics.MODEL_RELOADS.inc()
         self._set_serving(model.version)
         log.info(
-            "scoring with model %s (threshold %.4f; was %s)",
+            "scoring with model %s (threshold %.4f%s; was %s)",
             model.version,
             model.threshold,
+            f", Stage 2 from {model.trigger}" if isinstance(model, TwoStageModel) else "",
             previous,
         )
 

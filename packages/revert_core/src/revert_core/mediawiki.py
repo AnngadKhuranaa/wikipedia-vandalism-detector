@@ -77,6 +77,9 @@ class MediaWikiClient:
                 self.sleep(wait)
         self._last = self.clock()
 
+    def close(self) -> None:
+        self.http.close()
+
     def query(self, params: Mapping[str, str]) -> dict[str, Any]:
         full = {"format": "json", "formatversion": "2", "maxlag": str(self.wm.maxlag_seconds)}
         full.update(params)

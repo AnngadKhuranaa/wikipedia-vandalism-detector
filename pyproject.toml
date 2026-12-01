@@ -36,8 +36,8 @@ exclude = ["migrations/versions/"]
 
 [[tool.mypy.overrides]]
 # aiokafka and pyarrow ship no type information (no py.typed / stubs).
-# pandas / scikit-learn: no py.typed (pandas-stubs is not worth another dependency).
-module = ["aiokafka", "aiokafka.*", "pyarrow", "pyarrow.*", "pandas", "pandas.*", "sklearn", "sklearn.*"]
+# pandas / scikit-learn / scipy: no py.typed (pandas-stubs is not worth another dependency).
+module = ["aiokafka", "aiokafka.*", "pyarrow", "pyarrow.*", "pandas", "pandas.*", "sklearn", "sklearn.*", "scipy", "scipy.*"]
 ignore_missing_imports = true
 
 [tool.pydantic-mypy]

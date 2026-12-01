@@ -277,6 +277,9 @@ class ModelVersionRow(Base):
     feature_names: Mapped[list[str] | None] = mapped_column(ARRAY(Text))
     model_text: Mapped[str | None] = mapped_column(Text)  # large: never select it in lists
     mlflow_run_id: Mapped[str | None] = mapped_column(Text)
+    # Stage 2 + combiner (revert_core.stage2, JSON text); NULL = Stage 1 only.
+    # For a two-stage row, ``threshold`` applies to the final score. Large.
+    stage2_model: Mapped[str | None] = mapped_column(Text)
     # Promotion gate decision: promoted, reason, incumbent and both PR-AUCs.
     promotion: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
 

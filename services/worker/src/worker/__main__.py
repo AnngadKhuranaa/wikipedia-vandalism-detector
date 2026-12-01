@@ -22,6 +22,8 @@ from revert_core.backoff import Backoff
 from revert_core.config import Settings, get_settings
 from revert_core.db import get_engine
 from revert_core.logging import configure_logging, get_logger
+from revert_core.mediawiki import MediaWikiClient, make_http_client
+from revert_core.revisions import RevisionFetcher
 from worker.consumer import TRANSIENT_DB_ERRORS, Worker
 from worker.detectors import DetectorLoop, sync_publisher
 from worker.edit_wars import EditWarDetector
@@ -82,6 +84,31 @@ async def start_publisher(settings: Settings, stop: asyncio.Event) -> KafkaPubli
     return None
 
 
+def build_diff_fetcher(settings: Settings) -> RevisionFetcher | None:
+    """Stage 2 revision fetcher; None (Stage 1 only) without a Wikimedia contact email."""
+    cfg = settings.stage2
+    # Fewer retries than batch jobs: a batch of edits waits on this request.
+    wm = settings.wikimedia.model_copy(
+        update={
+            "max_retries": cfg.worker_max_retries,
+            "request_timeout_seconds": cfg.worker_timeout_seconds,
+        }
+    )
+    try:
+        http = make_http_client(wm)
+    except ValueError as exc:
+        log.warning("Stage 2 disabled (%s); two-stage models score with Stage 1 only", exc)
+        return None
+    return RevisionFetcher(
+        MediaWikiClient(http, wm, cfg.request_interval_seconds),
+        batch_size=wm.api_batch_size,
+        content_cache_chars=cfg.content_cache_chars,
+        diff_cache_size=cfg.diff_cache_size,
+        word_diff_max_chars=cfg.word_diff_max_chars,
+        line_diff_max_cells=cfg.line_diff_max_cells,
+    )
+
+
 def build_detectors(
     settings: Settings, engine: Engine, publisher: KafkaPublisher, loop: asyncio.AbstractEventLoop
 ) -> list[DetectorLoop]:
@@ -135,7 +162,8 @@ async def _main() -> None:
     except TRANSIENT_DB_ERRORS as exc:
         log.warning("database unavailable (%s); model lookup retried per batch", exc)
     log.info("scoring with %s", models.model_version)
-    scorer = ScoreStore(engine, settings, models)
+    fetcher = build_diff_fetcher(settings)
+    scorer = ScoreStore(engine, settings, models, fetcher)
     detectors = build_detectors(settings, engine, publisher, loop)
     try:
         # The consumer and the detector timers share the event loop and the
@@ -149,6 +177,8 @@ async def _main() -> None:
     finally:
         await consumer.stop()  # leaves the group -> immediate rebalance
         await publisher.stop()  # flushes anything still pending
+        if fetcher is not None:
+            fetcher.close()
         engine.dispose()
         log.info("worker stopped")
 

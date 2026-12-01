@@ -119,8 +119,12 @@ class WorkerSettings(BaseModel):
 class ScoringSettings(BaseModel):
     """Two-stage scoring and Stage 1 rolling-window features (SPEC §8)."""
 
-    # Stage 1 score at or above which the diff is fetched and Stage 2 runs.
-    stage2_trigger_threshold: float = Field(default=0.5, ge=0, le=1)
+    # Stage 1 probability at or above which the diff is fetched and Stage 2 runs.
+    # Read by ml/train_stage2.py and stored with the model (the worker serves the
+    # trigger the model was trained with). 0.1 sends ~11 % of edits to Stage 2,
+    # which hold ~65 % of the reverted ones; 0.5 would only re-check edits
+    # Stage 1 already flags (see the Stage 2 report for cost vs. trigger).
+    stage2_trigger_threshold: float = Field(default=0.1, ge=0, le=1)
     # Flag threshold of a trained model: ml/train.py picks the lowest validation
     # threshold with at least this precision and stores it per model
     # (model_versions.threshold); the rule score has its own (rules.flag_threshold).
@@ -255,6 +259,59 @@ class TrainingSettings(BaseModel):
     seed: int = 42
 
 
+class Stage2Settings(BaseModel):
+    """Stage 2: diff text features for edits Stage 1 finds suspicious (SPEC §8).
+
+    The trigger is ``scoring.stage2_trigger_threshold``. Diffs are computed
+    locally from revision contents fetched ``wikimedia.api_batch_size`` (50)
+    revisions per request (the compare API takes one pair per request).
+    """
+
+    # --- fetching (worker + training) ---
+    # Pause between API requests.
+    request_interval_seconds: float = Field(default=0.2, ge=0)
+    # The worker retries less than batch jobs: an edit waits on this. After the
+    # retries the edit keeps its Stage 1 score.
+    worker_max_retries: int = Field(default=2, ge=0)
+    worker_timeout_seconds: float = Field(default=15.0, gt=0)
+    # Revision texts kept in memory (characters). The next edit to a page has
+    # the previous revision as its parent, so hot pages hit this cache.
+    content_cache_chars: int = Field(default=16_000_000, ge=0)
+    # Computed diffs kept per revision (replays and re-scores do not refetch).
+    diff_cache_size: int = Field(default=5_000, ge=0)
+
+    # --- diff + text features ---
+    # Replaced blocks up to this size are diffed word by word; bigger ones count
+    # as removed + added whole (bounds CPU on huge rewrites).
+    word_diff_max_chars: int = Field(default=20_000, ge=0)
+    # Line-diff work bound (lines x lines) before falling back to "all changed".
+    line_diff_max_cells: int = Field(default=4_000_000, ge=1)
+    # Added text beyond this is ignored by the features (and not cached).
+    max_text_chars: int = Field(default=20_000, ge=100)
+    # New text at most (1 - this) of the old text = blanking.
+    blanking_fraction: float = Field(default=0.9, gt=0, le=1)
+    # Repeated-character run counted from this length ("!!!!", "aaaa").
+    repeat_run_min: int = Field(default=4, ge=2)
+
+    # --- TF-IDF char n-grams of added text (linear model) ---
+    ngram_min: int = Field(default=2, ge=1)
+    ngram_max: int = Field(default=5, ge=1)
+    tfidf_max_chars: int = Field(default=5_000, ge=100)
+    tfidf_min_df: int = Field(default=5, ge=1)
+    tfidf_max_features: int = Field(default=50_000, ge=100)
+    # L2 strengths tried for the Stage 2 logistic regression; best validation PR-AUC wins.
+    c_grid: list[float] = [0.1, 0.3, 1.0, 3.0]
+
+    # --- training (ml/train_stage2.py) ---
+    cache_dir: str = "data/stage2"
+    mlflow_experiment: str = "revert-stage2"
+    # Live cost estimate: replay the last N hours of scored edits through the
+    # worker's batching and cache (poll window = the worker's poll timeout).
+    cost_lookback_hours: int = Field(default=24, ge=1)
+    # Extra triggers reported in the cost / quality trade-off (>= the trigger).
+    report_triggers: list[float] = [0.15, 0.2, 0.3, 0.5]
+
+
 class EditWarSettings(BaseModel):
     """Edit-war detector (SPEC §9).
 
@@ -370,6 +427,7 @@ class Settings(BaseSettings):
     labeler: LabelerSettings = LabelerSettings()
     bootstrap: BootstrapSettings = BootstrapSettings()
     training: TrainingSettings = TrainingSettings()
+    stage2: Stage2Settings = Stage2Settings()
     edit_war: EditWarSettings = EditWarSettings()
     spike: SpikeSettings = SpikeSettings()
     retention: RetentionSettings = RetentionSettings()
