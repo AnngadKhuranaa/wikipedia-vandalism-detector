@@ -203,6 +203,21 @@ def test_evaluate_reports_spec_metrics() -> None:
     assert (m["precision_at_threshold"], m["recall_at_threshold"]) == (1.0, 1.0)
     assert m["precision_at_100_daily_mean"] == pytest.approx(2 / 6)
     assert {"brier", "ece", "bins"} <= set(m["calibration"])
+    assert m["pr_curve"][-1]["recall"] == 1.0
+
+
+def test_pr_curve_is_downsampled_and_spans_recall() -> None:
+    rng = np.random.default_rng(1)
+    p = rng.uniform(size=20_000)
+    y = (rng.uniform(size=p.size) < p).astype(np.int64)
+    curve = tr.pr_curve(y, p, points=50)
+    assert 2 <= len(curve) <= 52
+    recalls = [c["recall"] for c in curve]
+    assert recalls == sorted(recalls)
+    assert recalls[0] == 0.0 and recalls[-1] == 1.0
+    assert curve[-1]["precision"] == pytest.approx(y.mean(), abs=1e-3)  # flag everything
+    assert all(0 <= c["precision"] <= 1 and 0 <= c["threshold"] <= 1 for c in curve)
+    assert tr.pr_curve(np.zeros(5, dtype=np.int64), np.linspace(0, 1, 5), 10) == []
 
 
 def test_rule_baseline_matches_the_rule_scorer() -> None:

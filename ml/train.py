@@ -62,7 +62,7 @@ import lightgbm as lgb
 import numpy as np
 import pandas as pd
 from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import average_precision_score, roc_auc_score
+from sklearn.metrics import average_precision_score, precision_recall_curve, roc_auc_score
 from sqlalchemy import Engine, insert, select, text, update
 
 from revert_core.config import Settings, TrainingSettings, get_settings
@@ -420,8 +420,42 @@ def calibration(y: IntArray, p: FloatArray, bins: int) -> dict[str, Any]:
     return {"brier": float(np.mean((p - y) ** 2)), "ece": ece, "bins": table}
 
 
+def pr_curve(y: IntArray, p: FloatArray, points: int) -> list[dict[str, float]]:
+    """Precision/recall curve for the Model page, downsampled to ~``points``.
+
+    Points are picked evenly along recall (where the curve's shape is), and
+    the end points are always kept, so the stored JSON stays small however
+    large the holdout is.
+    """
+    if not y.sum():
+        return []
+    precision, recall, thresholds = precision_recall_curve(y, p)
+    # precision/recall have one more entry than thresholds (recall 0, precision 1).
+    thresholds = np.append(thresholds, 1.0)
+    keep: list[int] = []
+    for target in np.linspace(0.0, 1.0, points):
+        i = int(np.argmin(np.abs(recall - target)))
+        if not keep or keep[-1] != i:
+            keep.append(i)
+    keep = sorted(set(keep) | {0, len(recall) - 1})
+    return [
+        {
+            "recall": round(float(recall[i]), 5),
+            "precision": round(float(precision[i]), 5),
+            "threshold": round(float(thresholds[i]), 6),
+        }
+        for i in sorted(keep, key=lambda j: recall[j])
+    ]
+
+
 def evaluate(
-    y: IntArray, p: FloatArray, ts: pd.Series, threshold: float, k: int, bins: int
+    y: IntArray,
+    p: FloatArray,
+    ts: pd.Series,
+    threshold: float,
+    k: int,
+    bins: int,
+    curve_points: int = 100,
 ) -> dict[str, Any]:
     flagged = p >= threshold
     tp = int((flagged & (y == 1)).sum())
@@ -442,6 +476,7 @@ def evaluate(
         "precision_at_threshold": _ratio(tp, n_flag),
         "recall_at_threshold": _ratio(tp, pos),
         "calibration": calibration(y, p, bins),
+        "pr_curve": pr_curve(y, p, curve_points),
     }
 
 
@@ -647,15 +682,27 @@ def train(
 
     x_ho, y_ho = xy(split.holdout)
     ts_ho = split.holdout["ts"]
-    k, bins = cfg.precision_at_k, cfg.calibration_bins
-    candidate = evaluate(y_ho, model.predict_proba(x_ho), ts_ho, choice.threshold, k, bins)
+    k, bins, pts = cfg.precision_at_k, cfg.calibration_bins, cfg.pr_curve_points
+    candidate = evaluate(y_ho, model.predict_proba(x_ho), ts_ho, choice.threshold, k, bins, pts)
     rules_v0 = evaluate(
-        y_ho, rule_scores(split.holdout, settings), ts_ho, settings.rules.flag_threshold, k, bins
+        y_ho,
+        rule_scores(split.holdout, settings),
+        ts_ho,
+        settings.rules.flag_threshold,
+        k,
+        bins,
+        pts,
     )
     incumbent = load_incumbent(engine, settings)
     if incumbent.model is not None:
         incumbent_eval: dict[str, Any] | None = evaluate(
-            y_ho, incumbent.model.predict_proba(x_ho), ts_ho, incumbent.model.threshold, k, bins
+            y_ho,
+            incumbent.model.predict_proba(x_ho),
+            ts_ho,
+            incumbent.model.threshold,
+            k,
+            bins,
+            pts,
         )
     elif incumbent.load_error is None:  # no active model: rules-v0 is the incumbent
         incumbent_eval = rules_v0

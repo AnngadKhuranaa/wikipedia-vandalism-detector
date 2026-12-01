@@ -1,26 +1,179 @@
 @import "tailwindcss";
 
-:root {
-  --background: #ffffff;
-  --foreground: #171717;
+/*
+ * Revert design system (SPEC §12): hybrid.
+ * - Console (default): live feed, edit detail, edit wars, health. Dark.
+ * - Newsroom (.theme-newsroom): trending + analytics headers. Warm paper.
+ * Tokens are Tailwind v4 theme variables, so every token is also a utility:
+ * bg-console-surface, text-ink-muted, border-line, text-sev-high, font-serif ...
+ */
+@theme {
+  /* Console */
+  --color-console-bg: #0a0c10;
+  --color-console-surface: #11151c;
+  --color-console-raised: #171c25; /* hover / selected rows, inputs */
+  --color-line: #232a36; /* hairline borders */
+  --color-line-strong: #343d4c;
+  --color-ink: #e6e9ef; /* primary text on console */
+  --color-ink-muted: #9aa3b2; /* secondary text, >= 4.5:1 on surface */
+  --color-ink-faint: #6b7485; /* tertiary, large text / decoration only */
+
+  /* Severity (SPEC §12). Always shown with a text label + icon, never alone. */
+  --color-sev-high: #f2555a;
+  --color-sev-medium: #ffb224;
+  --color-sev-low: #4cc38a;
+  --color-sev-info: #5b9bf8;
+
+  /* Diverging chart pair (SHAP): toward vandalism / toward OK, with a gray
+     midpoint. Distinct from the severity tokens (status colours stay
+     reserved); validated on #11151C (CVD dE 20.7, contrast >= 3:1). */
+  --color-push-bad: #eb6263;
+  --color-push-good: #338ced;
+  --color-chart-axis: #474d59;
+
+  /* Newsroom */
+  --color-paper: #f7f5f0;
+  --color-paper-card: #fffdf9;
+  --color-paper-line: #e3ddd2;
+  --color-paper-ink: #1d1b17;
+  --color-paper-muted: #5f5a50;
+
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-jetbrains), ui-monospace, "SFMono-Regular", monospace;
+  --font-serif: var(--font-source-serif), "Georgia", serif;
+
+  --animate-live: live-pulse 1.6s ease-in-out infinite;
 }
 
-@theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+@keyframes live-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.25;
   }
 }
 
-body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+@layer base {
+  html {
+    color-scheme: dark;
+    background: var(--color-console-bg);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-sev-info);
+    outline-offset: 2px;
+    border-radius: 4px;
+  }
+
+  ::selection {
+    background: color-mix(in oklab, var(--color-sev-info) 35%, transparent);
+  }
+
+  /* Numbers that line up in columns (feed, tables). */
+  .tabular {
+    font-variant-numeric: tabular-nums;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}
+
+/* Newsroom theme: a subtree on warm paper with serif headlines. In the base
+   layer, so utilities (e.g. font-sans on a small label) can still override it. */
+@layer base {
+  .theme-newsroom {
+    color-scheme: light;
+    background: var(--color-paper);
+    color: var(--color-paper-ink);
+  }
+  .theme-newsroom :where(h1, h2, h3) {
+    font-family: var(--font-serif);
+    letter-spacing: -0.01em;
+  }
+  .theme-newsroom :focus-visible {
+    outline-color: var(--color-paper-ink);
+  }
+}
+
+/*
+ * MediaWiki diff table (compare API, sanitised server-side with an allow-list).
+ * Columns: marker | old text | marker | new text.
+ */
+.diff {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: separate;
+  border-spacing: 4px 2px;
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  line-height: 1.55;
+}
+.diff col.diff-marker,
+.diff td.diff-marker {
+  width: 1.5rem;
+}
+.diff td {
+  vertical-align: top;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  padding: 0.25rem 0.5rem;
+  border-radius: 4px;
+}
+.diff td.diff-marker {
+  text-align: right;
+  color: var(--color-ink-muted);
+  padding: 0.25rem 0;
+}
+.diff td.diff-marker::before {
+  content: attr(data-marker);
+}
+.diff td.diff-lineno {
+  color: var(--color-ink-muted);
+  font-weight: 600;
+  padding-top: 0.75rem;
+}
+.diff td.diff-context {
+  color: var(--color-ink-muted);
+  background: var(--color-console-raised);
+}
+.diff td.diff-deletedline {
+  background: color-mix(in oklab, var(--color-sev-high) 9%, var(--color-console-surface));
+  box-shadow: inset 3px 0 0 var(--color-sev-high);
+}
+.diff td.diff-addedline {
+  background: color-mix(in oklab, var(--color-sev-low) 9%, var(--color-console-surface));
+  box-shadow: inset 3px 0 0 var(--color-sev-low);
+}
+/* Changed words: underline + weight as well as colour (never colour alone). */
+.diff del.diffchange,
+.diff ins.diffchange {
+  text-decoration: none;
+  border-radius: 3px;
+  padding: 0 1px;
+  font-weight: 600;
+}
+.diff del.diffchange {
+  background: color-mix(in oklab, var(--color-sev-high) 35%, transparent);
+  text-decoration: line-through;
+  text-decoration-thickness: 1px;
+}
+.diff ins.diffchange {
+  background: color-mix(in oklab, var(--color-sev-low) 32%, transparent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.diff .mw-diff-movedpara-left,
+.diff .mw-diff-movedpara-right {
+  color: var(--color-sev-info);
 }

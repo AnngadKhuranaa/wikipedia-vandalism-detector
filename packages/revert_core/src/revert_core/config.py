@@ -236,6 +236,8 @@ class TrainingSettings(BaseModel):
     # target, the most precise one with that many flags is used instead.
     threshold_min_flags: int = Field(default=50, ge=1)
     calibration_bins: int = Field(default=10, ge=2)
+    # Precision/recall curve points stored per model (the Model page plots them).
+    pr_curve_points: int = Field(default=100, ge=2)
 
     # LightGBM. Class imbalance: positive-class weight. None = try 1,
     # sqrt(n_neg / n_pos) and n_neg / n_pos and keep the best validation PR-AUC;
