@@ -1,0 +1,11 @@
+# Training stack for ml/ (bootstrap_dataset.py, train.py). Used by
+# requirements-dev.txt and by the API image (POST /api/models/train runs train.py).
+# LightGBM itself comes with revert_core[ml].
+# macOS: LightGBM needs the OpenMP runtime (`brew install libomp`).
+
+# Parquet I/O for training data (bootstrap_dataset.py); also what pandas /
+# LightGBM read Parquet through.
+pyarrow>=18
+pandas>=2.2          # dataset assembly (bootstrap Parquet + DB rows), per-day metrics
+scikit-learn>=1.5    # PR-AUC / ROC-AUC / PR curve, standard and well-tested
+mlflow-skinny>=3.0   # run tracking + model registry, without the server/UI extras

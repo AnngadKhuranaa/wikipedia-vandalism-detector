@@ -15,7 +15,7 @@ services/api/           FastAPI REST + WebSocket
 migrations/             Alembic migrations (TimescaleDB)
 ml/                     training, evaluation, benchmark
 web/                    Next.js dashboard
-infra/                  docker compose
+infra/                  docker compose (dev + prod), Caddyfile, Dockerfiles, deploy/backup scripts
 docs/                   design notes
 ```
 
@@ -108,4 +108,15 @@ pytest
 ```bash
 alembic revision -m "describe change"     # edit the generated file in migrations/versions/
 alembic upgrade head
+```
+
+## Deploy
+
+Production runs on one Azure VM (docker compose + Caddy, automatic HTTPS) with the dashboard on Vercel. GitHub Actions (`.github/workflows/ci.yml`) checks every pull request; each push to `main` builds the images, pushes them to ghcr.io and deploys over SSH (pull, migrate, `up -d`). Step-by-step setup, secrets, backups and cost checks: [docs/DEPLOY.md](docs/DEPLOY.md).
+
+Build the images locally (from the repo root):
+
+```bash
+docker build -f infra/docker/base.Dockerfile -t revert-base:local .
+docker build -f services/api/Dockerfile --build-arg BASE_IMAGE=revert-base:local -t revert-api:local .
 ```

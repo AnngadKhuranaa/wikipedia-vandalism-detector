@@ -3,7 +3,8 @@
 DB tests run against a throwaway database (``revert_test`` next to the dev
 database, or ``REVERT_TEST_DB_URL``) migrated to head with Alembic, so they
 exercise the real hypertables and constraints. They are skipped if Postgres is
-not reachable (start it with ``docker compose -f infra/docker-compose.yml up -d``).
+not reachable (start it with ``docker compose -f infra/docker-compose.yml up -d``),
+unless ``REVERT_TEST_REQUIRE_DB`` is set (CI), which turns that into a failure.
 """
 
 from __future__ import annotations
@@ -45,6 +46,10 @@ def db_engine() -> Iterator[Engine]:
             if not exists:
                 conn.execute(text(f'CREATE DATABASE "{url.database}"'))
     except OperationalError as exc:
+        # CI sets REVERT_TEST_REQUIRE_DB: there a missing database must fail
+        # the run, not quietly skip every DB test.
+        if os.environ.get("REVERT_TEST_REQUIRE_DB"):
+            raise
         pytest.skip(f"TimescaleDB not reachable for DB tests: {exc.orig}")
     finally:
         admin.dispose()

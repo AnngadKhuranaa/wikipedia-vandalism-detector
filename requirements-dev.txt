@@ -5,15 +5,8 @@
 -e ./services/labeler
 -e ./services/api
 
-# ml/: Parquet I/O for training data (bootstrap_dataset.py); also what pandas /
-# LightGBM read Parquet through, so it stays when train.py arrives.
-pyarrow>=18
-
-# ml/train.py (SPEC §4 ML stack). LightGBM itself comes with revert_core[ml].
-# macOS: LightGBM needs the OpenMP runtime (`brew install libomp`).
-pandas>=2.2          # dataset assembly (bootstrap Parquet + DB rows), per-day metrics
-scikit-learn>=1.5    # PR-AUC / ROC-AUC / PR curve, standard and well-tested
-mlflow-skinny>=3.0   # run tracking + model registry, without the server/UI extras
+# ml/ training stack (pyarrow, pandas, scikit-learn, mlflow-skinny); shared with the API image.
+-r requirements-ml.txt
 
 alembic>=1.14      # schema migrations (CLAUDE.md: schema changes via Alembic)
 ruff>=0.8

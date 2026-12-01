@@ -1,0 +1,240 @@
+# CI/CD (docs/DEPLOY.md):
+#   pull request -> Python checks (ruff, mypy, alembic check, pytest on TimescaleDB +
+#                   Redpanda) and web checks (lint, typecheck, vitest, next build)
+#   push to main -> the same checks, then images to ghcr.io, then deploy to the VM
+#                   over SSH (pull, migrate, up -d). Deploy runs only once the
+#                   repository variable DEPLOY_ENABLED is "true".
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  REDPANDA_IMAGE: docker.redpanda.com/redpandadata/redpanda:v25.2.1
+
+jobs:
+  python:
+    name: Python (ruff, mypy, pytest)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      timescaledb:
+        image: timescale/timescaledb:2.22.0-pg16
+        env:
+          POSTGRES_USER: revert
+          POSTGRES_PASSWORD: revert
+          POSTGRES_DB: revert
+          TIMESCALEDB_TELEMETRY: "off"
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U revert -d revert"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      REVERT_ENV: test
+      REVERT_DB__URL: postgresql+psycopg://revert:revert@localhost:5432/revert
+      REVERT_KAFKA__BOOTSTRAP_SERVERS: localhost:19092
+      # DB tests must fail, not skip, if the database is missing.
+      REVERT_TEST_REQUIRE_DB: "1"
+    steps:
+      - uses: actions/checkout@v5
+
+      # Not a `services:` container: those cannot take a command, and Redpanda
+      # must be told which address to advertise to clients on the runner.
+      - name: Start Redpanda
+        run: |
+          docker run -d --name redpanda -p 19092:19092 "$REDPANDA_IMAGE" \
+            redpanda start --mode=dev-container --smp=1 --memory=1G \
+            --reserve-memory=0M --overprovisioned --default-log-level=warn \
+            --kafka-addr=internal://0.0.0.0:9092,external://0.0.0.0:19092 \
+            --advertise-kafka-addr=internal://localhost:9092,external://localhost:19092
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements-dev.txt
+            requirements-ml.txt
+            packages/*/pyproject.toml
+            services/*/pyproject.toml
+
+      - name: Install
+        run: pip install -r requirements-dev.txt
+
+      - name: ruff
+        run: |
+          ruff check .
+          ruff format --check .
+
+      - name: mypy
+        run: mypy
+
+      - name: Migrations apply and match the models
+        run: |
+          alembic upgrade head
+          alembic check
+
+      - name: Wait for Redpanda
+        run: |
+          for _ in $(seq 1 30); do
+            docker exec redpanda rpk cluster health | grep -qE 'Healthy:.+true' && exit 0
+            sleep 2
+          done
+          docker logs redpanda
+          exit 1
+
+      - name: pytest
+        run: pytest
+
+  web:
+    name: Web (lint, typecheck, test, build)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - name: next build
+        run: npx next build
+        env:
+          NEXT_PUBLIC_API_URL: https://api.example.invalid
+          NEXT_TELEMETRY_DISABLED: "1"
+
+  base-image:
+    name: Base image
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: [python, web]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      prefix: ${{ steps.prefix.outputs.prefix }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: prefix
+        # Registry paths must be lowercase; the owner name may not be.
+        run: echo "prefix=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/revert" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: infra/docker/base.Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: |
+            ${{ steps.prefix.outputs.prefix }}-base:${{ github.sha }}
+            ${{ steps.prefix.outputs.prefix }}-base:latest
+          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          cache-from: type=gha,scope=base
+          cache-to: type=gha,mode=max,scope=base
+
+  service-images:
+    name: Image ${{ matrix.service }}
+    needs: base-image
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        service: [ingestor, worker, labeler, api]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: services/${{ matrix.service }}/Dockerfile
+          platforms: linux/amd64
+          push: true
+          build-args: BASE_IMAGE=${{ needs.base-image.outputs.prefix }}-base:${{ github.sha }}
+          tags: |
+            ${{ needs.base-image.outputs.prefix }}-${{ matrix.service }}:${{ github.sha }}
+            ${{ needs.base-image.outputs.prefix }}-${{ matrix.service }}:latest
+          # Links the package to this repo, so the deploy job's GITHUB_TOKEN can pull it.
+          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+
+  deploy:
+    name: Deploy to the VM
+    needs: service-images
+    if: vars.DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment:
+      name: production
+      url: https://${{ vars.API_DOMAIN }}/healthz
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: read
+    env:
+      VM_HOST: ${{ secrets.VM_HOST }}
+      VM_USER: ${{ secrets.VM_USER }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Configure SSH
+        env:
+          SSH_KEY: ${{ secrets.VM_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.VM_SSH_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          # Pinned host keys: never trust-on-first-use from a CI runner.
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          printf 'Host vm\n  HostName %s\n  User %s\n  IdentityFile ~/.ssh/deploy_key\n  IdentitiesOnly yes\n' \
+            "$VM_HOST" "$VM_USER" > ~/.ssh/config
+
+      - name: Copy compose file, Caddyfile and scripts
+        run: |
+          scp infra/docker-compose.prod.yml infra/Caddyfile \
+              infra/scripts/deploy.sh infra/scripts/backup.sh vm:/opt/revert/
+
+      - name: Pull, migrate, up -d
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        # The job's token logs the VM into ghcr.io for this deploy only; it
+        # expires when the job ends and is logged out either way.
+        run: |
+          printf '%s' "$GHCR_TOKEN" | ssh vm \
+            "docker login ghcr.io -u '${{ github.actor }}' --password-stdin >/dev/null \
+             && /opt/revert/deploy.sh '${{ github.sha }}'; rc=\$?; docker logout ghcr.io >/dev/null; exit \$rc"
+
+      - name: Smoke test over HTTPS
+        run: curl --fail --silent --show-error --retry 10 --retry-delay 3 --retry-all-errors "https://${{ vars.API_DOMAIN }}/healthz"

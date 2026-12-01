@@ -1,0 +1,206 @@
+# Production stack for one ~4 GB RAM VM (Azure Standard_B2s). See docs/DEPLOY.md.
+#
+# On the VM this file sits in /opt/revert next to Caddyfile and .env
+# (template: infra/prod.env.example):
+#   docker compose -f docker-compose.prod.yml up -d
+#
+# Only Caddy publishes ports (80/443). Postgres, Redpanda and the services'
+# metrics ports stay on the internal compose network.
+#
+# Memory budget (container limits; steady-state use is about half of this):
+#   timescaledb 1024M | redpanda 768M | api 1280M (includes a training run)
+#   worker 512M | labeler 256M | ingestor 192M | caddy 128M
+# The limits add up to slightly more than the VM's RAM on purpose: training is
+# the only spike, the rest never reach their limits together, and the VM has a
+# 2 GB swap file (DEPLOY.md) as a safety margin.
+name: revert-prod
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-app-env: &app-env
+  REVERT_ENV: prod
+  REVERT_LOG_JSON: "true"
+  REVERT_DB__URL: postgresql+psycopg://${POSTGRES_USER:-revert}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@timescaledb:5432/${POSTGRES_DB:-revert}
+  REVERT_KAFKA__BOOTSTRAP_SERVERS: redpanda:9092
+
+x-app: &app
+  env_file: .env
+  restart: unless-stopped
+  logging: *logging
+  init: true
+  stop_grace_period: 30s
+
+services:
+  redpanda:
+    image: docker.redpanda.com/redpandadata/redpanda:v25.2.1
+    command:
+      - redpanda
+      - start
+      # dev-container mode is what lets Redpanda run in 512 MB on one core.
+      # It enables write caching: an acknowledged message can be lost if the
+      # VM itself crashes (not on container restarts). Acceptable here: one
+      # broker, replication factor 1, and the data is a replayable public stream.
+      - --mode=dev-container
+      - --smp=1
+      - --memory=512M
+      - --reserve-memory=0M
+      - --overprovisioned
+      - --default-log-level=warn
+      - --kafka-addr=internal://0.0.0.0:9092
+      - --advertise-kafka-addr=internal://redpanda:9092
+      - --rpc-addr=redpanda:33145
+      - --advertise-rpc-addr=redpanda:33145
+    volumes:
+      - redpanda_data:/var/lib/redpanda/data
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster health | grep -E 'Healthy:.+true' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    mem_limit: 768m
+    restart: unless-stopped
+    logging: *logging
+
+  timescaledb:
+    image: timescale/timescaledb:2.22.0-pg16
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-revert}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-revert}
+      TIMESCALEDB_TELEMETRY: "off"
+      # timescaledb-tune sizes shared_buffers etc. from these on first init.
+      TS_TUNE_MEMORY: 768MB
+      TS_TUNE_NUM_CPUS: "2"
+    volumes:
+      - timescale_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    shm_size: 256m
+    mem_limit: 1024m
+    restart: unless-stopped
+    logging: *logging
+
+  # One-shot: brings the schema to head before any service starts. Every
+  # `up` runs it again; Alembic makes that a no-op when nothing is pending.
+  migrate:
+    <<: *app
+    image: ${REVERT_IMAGE_PREFIX:?set REVERT_IMAGE_PREFIX in .env}-api:${REVERT_IMAGE_TAG:-latest}
+    command: ["alembic", "upgrade", "head"]
+    environment:
+      <<: *app-env
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+    restart: "no"
+    mem_limit: 256m
+
+  ingestor:
+    <<: *app
+    image: ${REVERT_IMAGE_PREFIX}-ingestor:${REVERT_IMAGE_TAG:-latest}
+    environment:
+      <<: *app-env
+    volumes:
+      - ingestor_state:/app/.state  # EventStreams resume cursor
+    depends_on:
+      redpanda:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9101/metrics', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    mem_limit: 192m
+
+  worker:
+    <<: *app
+    image: ${REVERT_IMAGE_PREFIX}-worker:${REVERT_IMAGE_TAG:-latest}
+    environment:
+      <<: *app-env
+    depends_on:
+      redpanda:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9102/metrics', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    mem_limit: 512m
+
+  labeler:
+    <<: *app
+    image: ${REVERT_IMAGE_PREFIX}-labeler:${REVERT_IMAGE_TAG:-latest}
+    environment:
+      <<: *app-env
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9103/metrics', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    mem_limit: 256m
+
+  api:
+    <<: *app
+    image: ${REVERT_IMAGE_PREFIX}-api:${REVERT_IMAGE_TAG:-latest}
+    environment:
+      <<: *app-env
+      REVERT_API__METRICS_TARGETS: '{"ingestor": "http://ingestor:9101/metrics", "worker": "http://worker:9102/metrics", "labeler": "http://labeler:9103/metrics"}'
+      # ml/train.py outputs live on the api_data volume (/app/data).
+      REVERT_TRAINING__MLFLOW_TRACKING_URI: sqlite:////app/data/mlflow.db
+      REVERT_TRAINING__MLFLOW_ARTIFACT_LOCATION: /app/data/mlartifacts
+    volumes:
+      - api_data:/app/data  # bootstrap dataset, MLflow store, model reports
+    depends_on:
+      redpanda:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    mem_limit: 1280m
+
+  caddy:
+    image: caddy:2.10-alpine
+    environment:
+      API_DOMAIN: ${API_DOMAIN:?set API_DOMAIN in .env}
+      ACME_EMAIL: ${ACME_EMAIL:?set ACME_EMAIL in .env}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data      # certificates: keep it, or Let's Encrypt rate limits bite
+      - caddy_config:/config
+    depends_on:
+      api:
+        condition: service_started
+    mem_limit: 128m
+    restart: unless-stopped
+    logging: *logging
+
+volumes:
+  redpanda_data:
+  timescale_data:
+  ingestor_state:
+  api_data:
+  caddy_data:
+  caddy_config:

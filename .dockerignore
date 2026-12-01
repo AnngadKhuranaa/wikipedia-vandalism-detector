@@ -1,0 +1,19 @@
+# Build context = repo root (images need packages/, services/, ml/, migrations/).
+# Keep it to source only: no secrets, data, venvs or the web app.
+*
+!packages/
+!services/
+!ml/
+!migrations/
+!alembic.ini
+!requirements-ml.txt
+
+**/tests/
+**/__pycache__/
+**/*.py[cod]
+**/.mypy_cache/
+**/.pytest_cache/
+**/.ruff_cache/
+**/*.egg-info/
+**/.env
+**/.env.*

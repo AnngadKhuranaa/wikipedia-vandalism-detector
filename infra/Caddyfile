@@ -1,0 +1,30 @@
+# Caddy in front of the API: automatic HTTPS (Let's Encrypt, ZeroSSL fallback)
+# for the VM's free Azure DNS name, e.g. revert-api.westeurope.cloudapp.azure.com.
+# API_DOMAIN and ACME_EMAIL come from /opt/revert/.env via docker-compose.prod.yml.
+{
+	email {$ACME_EMAIL}
+}
+
+{$API_DOMAIN} {
+	encode zstd gzip
+
+	# Prometheus metrics are for /api/health/system on the internal network,
+	# not for the internet.
+	@metrics path /metrics /metrics/*
+	respond @metrics 404
+
+	# REST, /healthz and the /api/ws/live WebSocket (upgrades are proxied as is).
+	reverse_proxy api:8000
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+		-Server
+	}
+
+	log {
+		output stdout
+		format json
+	}
+}
