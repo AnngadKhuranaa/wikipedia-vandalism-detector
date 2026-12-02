@@ -89,6 +89,11 @@ class TrainingRunner:
             self.finished_at = datetime.now(UTC)
             log.info("training %s (exit %s)", self.status, self.exit_code)
 
+    async def wait(self) -> None:
+        """Until the current run (if any) has finished."""
+        if self._task is not None:
+            await asyncio.shield(self._task)
+
     async def stop(self) -> None:
         """Stop following the run (API shutdown). The training process itself
         keeps going and still records its result in model_versions / MLflow."""

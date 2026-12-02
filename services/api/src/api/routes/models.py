@@ -41,13 +41,18 @@ def active_model(state: State) -> ModelOut:
 
 @router.post("/train", response_model=TrainingOut, status_code=status.HTTP_202_ACCEPTED)
 async def train(state: State, reviewer: CurrentReviewer) -> TrainingOut:
-    """Start ml/train.py in the background (one run at a time). Poll GET /models/train."""
+    """Start the retraining pipeline (ml/retrain.py) in the background, one run at a
+    time (the weekly schedule shares it). Poll GET /models/train."""
     try:
-        return TrainingOut.model_validate(await state.trainer.start(reviewer.email))
+        started = await state.trainer.start(reviewer.email)
+        return TrainingOut.model_validate({**started, "schedule": state.scheduler.describe()})
     except TrainingAlreadyRunningError:
         raise HTTPException(status.HTTP_409_CONFLICT, "a training run is in progress") from None
 
 
 @router.get("/train", response_model=TrainingOut)
 def training_status(state: State) -> TrainingOut:
-    return TrainingOut.model_validate(state.trainer.state())
+    """The last run (manual or scheduled) and when the next scheduled run is due."""
+    return TrainingOut.model_validate(
+        {**state.trainer.state(), "schedule": state.scheduler.describe()}
+    )

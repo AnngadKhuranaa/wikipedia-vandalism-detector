@@ -23,6 +23,7 @@ from api.diffs import DiffSource, MediaWikiDiffs
 from api.health import Fetch, SystemHealth
 from api.live import LiveFeed, LiveHub, run_health_ticker
 from api.routes import analytics, auth, edits, models, system, trending, wars
+from api.schedule import RetrainScheduler
 from api.security import signing_key
 from api.training import TrainingRunner
 from revert_core.config import APP_VERSION, Settings, get_settings
@@ -50,20 +51,23 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        db = engine or get_engine()
+        runner = trainer or TrainingRunner.for_script(cfg.train_script, REPO_ROOT)
         state = AppState(
             settings=settings,
-            engine=engine or get_engine(),
+            engine=db,
             jwt_key=signing_key(cfg, settings.env),
             diffs=diffs or MediaWikiDiffs(settings.wikimedia, cfg),
             health=SystemHealth(
-                engine or get_engine(),
+                db,
                 cfg.metrics_targets,
                 cfg.metrics_timeout_seconds,
                 started_at=time.time(),
                 fetch=metrics_fetch,
             ),
             hub=LiveHub(cfg.ws_client_queue_size, cfg.ws_dedupe_size),
-            trainer=trainer or TrainingRunner.for_script(cfg.train_script, REPO_ROOT),
+            trainer=runner,
+            scheduler=RetrainScheduler(db, runner, cfg),
         )
         app.state.revert = state
         stop = asyncio.Event()
@@ -76,6 +80,7 @@ def create_app(
         ]
         if live_feed:
             background.append(asyncio.create_task(LiveFeed(settings, state.hub).run(stop)))
+        background.append(asyncio.create_task(state.scheduler.run(stop)))
         try:
             yield
         finally:

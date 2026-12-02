@@ -34,10 +34,61 @@ export interface Evaluation {
 
 export interface ModelMetrics {
   holdout?: Evaluation;
-  baselines?: { rules_v0?: Evaluation; incumbent?: Evaluation | null };
+  baselines?: { rules_v0?: Evaluation; incumbent?: Evaluation | null; stage1?: Evaluation };
   feature_importance?: Record<string, number>;
   split?: Record<string, { rows: number; positives: number; from: string; to: string }>;
-  promotion?: { promoted: boolean; reason: string; incumbent: string | null };
+  promotion?: Promotion;
+  /** Present on two-stage versions (ml/train_stage2.py). */
+  stage2?: { trigger?: number; base_version?: string; stage1_version?: string };
+}
+
+/** model_versions.promotion: the gate's decision (ml/train.py decide_promotion). */
+export interface Promotion {
+  promoted?: boolean;
+  reason?: string;
+  incumbent?: string | null;
+  incumbent_pr_auc?: number | null;
+  candidate_pr_auc?: number | null;
+  min_delta?: number;
+}
+
+/** One side of model_versions.benchmark (ml/benchmark.py). */
+export interface BenchmarkSide {
+  pr_auc?: number | null;
+  roc_auc?: number | null;
+  brier?: number;
+  threshold?: number;
+  flags?: number;
+  precision_at_threshold?: number | null;
+  recall_at_threshold?: number | null;
+  precision_at_our_flags?: number | null;
+  [key: string]: unknown;
+}
+
+/** model_versions.benchmark: our model vs Lift Wing on the same unseen sample. */
+export interface Benchmark {
+  benchmarked_at?: string;
+  model_version?: string;
+  liftwing_model?: string;
+  liftwing_model_version?: string | null;
+  sample?: {
+    rows: number;
+    positives: number;
+    base_rate: number | null;
+    from: string;
+    to: string;
+    not_scored_by_liftwing: number;
+  };
+  k?: number;
+  ours?: BenchmarkSide;
+  liftwing?: BenchmarkSide;
+  pr_auc_difference?: {
+    difference: number;
+    ci_low: number | null;
+    ci_high: number | null;
+    share_ours_better?: number;
+    resamples: number;
+  };
 }
 
 /** precision@k uses the configured k in its key name. */

@@ -46,6 +46,8 @@ def settings() -> Settings:
             jwt_secret=SecretStr("test-secret-0123456789abcdef0123456789"),
             metrics_targets=TARGETS,
             cors_origins=["https://revert.example.app"],
+            # Scheduler tests drive RetrainScheduler directly.
+            retrain_schedule_enabled=False,
         )
     )
 

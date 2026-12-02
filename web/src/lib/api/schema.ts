@@ -265,12 +265,16 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Training Status */
+        /**
+         * Training Status
+         * @description The last run (manual or scheduled) and when the next scheduled run is due.
+         */
         get: operations["training_status_api_models_train_get"];
         put?: never;
         /**
          * Train
-         * @description Start ml/train.py in the background (one run at a time). Poll GET /models/train.
+         * @description Start the retraining pipeline (ml/retrain.py) in the background, one run at a
+         *     time (the weekly schedule shares it). Poll GET /models/train.
          */
         post: operations["train_api_models_train_post"];
         delete?: never;
@@ -609,6 +613,17 @@ export interface components {
             /** Email */
             email: string;
         };
+        /** ScheduleOut */
+        ScheduleOut: {
+            /** Enabled */
+            enabled: boolean;
+            /** Interval Days */
+            interval_days: number;
+            /** Next Run At */
+            next_run_at: string | null;
+            /** Last Scheduled At */
+            last_scheduled_at: string | null;
+        };
         /** ScoreOut */
         ScoreOut: {
             /** Model Version */
@@ -766,6 +781,7 @@ export interface components {
             exit_code: number | null;
             /** Output Tail */
             output_tail: string[];
+            schedule?: components["schemas"]["ScheduleOut"] | null;
         };
         /** TrendingOut */
         TrendingOut: {

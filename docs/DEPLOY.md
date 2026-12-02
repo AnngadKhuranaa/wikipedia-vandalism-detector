@@ -253,8 +253,10 @@ scp -i ~/.ssh/revert_admin data/bootstrap/dataset.parquet azureuser@$FQDN:/tmp/
 dc exec api mkdir -p /app/data/bootstrap
 dc cp /tmp/dataset.parquet api:/app/data/bootstrap/dataset.parquet
 dc exec -u 0 api chown -R revert:revert /app/data/bootstrap
-dc exec api python ml/train.py           # or POST /api/models/train from the dashboard
+dc exec api python ml/retrain.py         # or POST /api/models/train from the dashboard
 ```
+
+`ml/retrain.py` trains Stage 1, then Stage 2 on top of it (the promotion gate runs on the two-stage model), then benchmarks the active model against Lift Wing. The first run downloads revision texts for Stage 2 (~700 requests, ~30 min for the 310k-row set); the diffs and Lift Wing answers are cached under `/app/data` (`stage2/`, `benchmark/`) on the `api_data` volume, so later runs only fetch new edits. After that, the API retrains on its own once the newest model is `REVERT_API__RETRAIN_INTERVAL_DAYS` (7) old; the Model page shows when the next run is due.
 
 With the 310k-row bootstrap set, a run peaks at about 0.55 GB in the API container (the limit is 1.25 GB). The worker picks up a promoted model within `REVERT_WORKER__MODEL_POLL_SECONDS` (30 s).
 

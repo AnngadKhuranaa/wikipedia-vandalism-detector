@@ -546,12 +546,13 @@ def decide_promotion(
     incumbent_pr_auc: float | None,
     min_delta: float,
     allowed: bool = True,
+    disabled_reason: str = "promotion disabled (--no-promote)",
 ) -> Promotion:
     def result(promoted: bool, reason: str) -> Promotion:
         return Promotion(promoted, reason, incumbent, incumbent_pr_auc, candidate_pr_auc, min_delta)
 
     if not allowed:
-        return result(False, "promotion disabled (--no-promote)")
+        return result(False, disabled_reason)
     if incumbent_pr_auc is None:
         return result(True, f"incumbent {incumbent} cannot be scored on this holdout")
     bar = incumbent_pr_auc + min_delta
@@ -642,8 +643,13 @@ def train(
     bootstrap_path: Path,
     allow_promotion: bool = True,
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
+    hold_reason: str | None = None,
 ) -> dict[str, Any]:
-    """The whole run; returns the result dict the report is rendered from."""
+    """The whole run; returns the result dict the report is rendered from.
+
+    ``hold_reason``: record the version but do not promote it, with this reason
+    (ml/retrain.py: the gate is applied to the two-stage model built on it).
+    """
     import mlflow
     import mlflow.lightgbm
 
@@ -713,7 +719,8 @@ def train(
         incumbent.version,
         incumbent_eval["pr_auc"] if incumbent_eval else None,
         cfg.promotion_min_pr_auc_delta,
-        allowed=allow_promotion,
+        allowed=allow_promotion and hold_reason is None,
+        **({"disabled_reason": hold_reason} if hold_reason else {}),
     )
     expected_active = (
         None if incumbent.version == settings.rules.model_version else incumbent.version

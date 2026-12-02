@@ -23,6 +23,7 @@ ignore = []
 [tool.ruff.lint.isort]
 known-first-party = [
     "revert_core", "ingestor", "worker", "labeler", "api", "bootstrap_dataset", "train",
+    "train_stage2", "benchmark", "retrain",
 ]
 
 [tool.mypy]

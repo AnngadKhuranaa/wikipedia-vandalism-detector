@@ -37,7 +37,7 @@ class ApiError(Exception):
     """Non-retryable API failure, or retries exhausted."""
 
 
-def _retry_after(response: httpx2.Response) -> float | None:
+def retry_after(response: httpx2.Response) -> float | None:
     value = response.headers.get("retry-after")
     if not value:
         return None
@@ -88,7 +88,7 @@ class MediaWikiClient:
         while True:
             self._pace()
             self.requests += 1
-            retry_after: float | None = None
+            wait_hint: float | None = None
             try:
                 response = self.http.get(self.wm.api_url, params=full)
             except httpx2.TransportError as exc:
@@ -102,15 +102,15 @@ class MediaWikiClient:
                     code = error.get("code", "")
                     if code not in RETRYABLE_API_ERRORS:
                         raise ApiError(f"API error {code}: {error.get('info', '')}")
-                    reason, retry_after = f"api error {code}", _retry_after(response)
+                    reason, wait_hint = f"api error {code}", retry_after(response)
                 elif response.status_code in RETRYABLE_STATUS:
-                    reason, retry_after = f"HTTP {response.status_code}", _retry_after(response)
+                    reason, wait_hint = f"HTTP {response.status_code}", retry_after(response)
                 else:
                     raise ApiError(f"HTTP {response.status_code}: {response.text[:200]}")
             failures += 1
             self.retries += 1
             if failures > self.wm.max_retries:
                 raise ApiError(f"giving up after {failures} attempts: {reason}")
-            delay = backoff.next_delay(retry_after)
+            delay = backoff.next_delay(wait_hint)
             log.warning("retrying in %.1fs (%s)", delay, reason)
             self.sleep(delay)

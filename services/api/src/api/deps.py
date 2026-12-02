@@ -18,6 +18,7 @@ from sqlalchemy import Connection, Engine, text
 from api.diffs import DiffSource
 from api.health import SystemHealth
 from api.live import LiveHub
+from api.schedule import RetrainScheduler
 from api.security import InvalidTokenError, reviewer_id_from_token
 from api.training import TrainingRunner
 from revert_core.config import Settings
@@ -32,6 +33,7 @@ class AppState:
     health: SystemHealth
     hub: LiveHub
     trainer: TrainingRunner
+    scheduler: RetrainScheduler
 
 
 def get_state(request: Request) -> AppState:

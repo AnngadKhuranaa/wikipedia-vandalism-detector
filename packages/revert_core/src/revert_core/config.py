@@ -217,7 +217,6 @@ class TrainingSettings(BaseModel):
     precision_at_k: int = Field(default=100, ge=1)
     # New model is promoted only if PR-AUC >= active PR-AUC + this delta.
     promotion_min_pr_auc_delta: float = 0.0
-    benchmark_sample_size: int = Field(default=500, ge=1)
 
     # MLflow 3 refuses the plain file store, so tracking + registry use SQLite;
     # artifacts (the model, the report) stay plain files.
@@ -312,6 +311,46 @@ class Stage2Settings(BaseModel):
     report_triggers: list[float] = [0.15, 0.2, 0.3, 0.5]
 
 
+class RetrainSettings(BaseModel):
+    """ml/retrain.py: the pipeline behind POST /models/train and the weekly schedule.
+
+    Stage 1 is trained and recorded; with ``stage2`` the promotion gate is
+    applied to the two-stage model built on it (so a retrain never drops
+    Stage 2), otherwise to Stage 1 itself. Then the active model is benchmarked.
+    """
+
+    stage2: bool = True
+    benchmark: bool = True
+
+
+class BenchmarkSettings(BaseModel):
+    """ml/benchmark.py: our model vs Wikimedia's Lift Wing revert-risk (SPEC §8).
+
+    Lift Wing (2026-12): POST ``{"rev_id": N, "lang": "en"}`` to
+    ``.../models/<model>:predict``; anonymous limit 50,000 req/h and 15 req/s
+    per IP / User-Agent (wikitech Machine_Learning/LiftWing/API/External_usage).
+    One revision per request (no batching), so requests are serial and paced.
+    """
+
+    liftwing_url: str = "https://api.wikimedia.org/service/lw/inference/v1/models"
+    liftwing_model: str = "revertrisk-language-agnostic"
+    lang: str = "en"
+    # 0.1 s between requests = at most 10 req/s, below the 15 req/s anonymous cap.
+    request_interval_seconds: float = Field(default=0.1, ge=0)
+    max_retries: int = Field(default=4, ge=0)
+    timeout_seconds: float = Field(default=30.0, gt=0)
+    # Random sample of labelled edits the model never saw (on or after its
+    # holdout start), from the newest ``lookback_days`` of labelled data.
+    sample_size: int = Field(default=500, ge=10)
+    lookback_days: int = Field(default=7, ge=1)
+    precision_at_k: int = Field(default=50, ge=1)
+    # Paired bootstrap resamples for the PR-AUC difference's confidence interval.
+    bootstrap_resamples: int = Field(default=1_000, ge=0)
+    seed: int = 7
+    # Lift Wing answers cached per (model, rev_id): reruns do not ask again.
+    cache_dir: str = "data/benchmark"
+
+
 class EditWarSettings(BaseModel):
     """Edit-war detector (SPEC §9).
 
@@ -388,8 +427,16 @@ class ApiSettings(BaseModel):
     ws_health_interval_seconds: float = Field(default=5.0, gt=0)
     ws_dedupe_size: int = Field(default=10_000, ge=0)
 
-    # POST /models/train runs this script with the API's Python.
-    train_script: str = "ml/train.py"
+    # POST /models/train (and the schedule) run this script with the API's Python:
+    # Stage 1 -> Stage 2 -> one promotion gate -> benchmark (ml/retrain.py).
+    train_script: str = "ml/retrain.py"
+    # Weekly retraining: a run starts when the newest model version is this old
+    # (a manual run resets the clock). Checked every retrain_check_minutes; after
+    # a scheduled run fails, the next attempt waits retrain_retry_hours.
+    retrain_schedule_enabled: bool = True
+    retrain_interval_days: float = Field(default=7.0, gt=0)
+    retrain_check_minutes: float = Field(default=60.0, gt=0)
+    retrain_retry_hours: float = Field(default=24.0, gt=0)
 
 
 class RetentionSettings(BaseModel):
@@ -428,6 +475,8 @@ class Settings(BaseSettings):
     bootstrap: BootstrapSettings = BootstrapSettings()
     training: TrainingSettings = TrainingSettings()
     stage2: Stage2Settings = Stage2Settings()
+    retrain: RetrainSettings = RetrainSettings()
+    benchmark: BenchmarkSettings = BenchmarkSettings()
     edit_war: EditWarSettings = EditWarSettings()
     spike: SpikeSettings = SpikeSettings()
     retention: RetentionSettings = RetentionSettings()

@@ -30,12 +30,14 @@ import { Legend } from "@/components/charts/Legend";
 import { AXIS, GRID, INK_MUTED, SERIES_DARK, axisTick, niceTicks, pct } from "@/components/charts/theme";
 import { StatTile } from "@/components/StatTile";
 import { Card, EmptyState, ErrorNote, LoadingBlock, PageHeader } from "@/components/States";
+import { useNow } from "@/hooks/useNow";
 import { dataOf, usePolling } from "@/hooks/usePolling";
 import { ApiError, api, type ModelOut, type TrainingOut } from "@/lib/api/client";
-import { type CurvePoint, type Evaluation, type ModelMetrics, precisionAtK } from "@/lib/api/metrics";
+import { type Benchmark as BenchmarkData, type CurvePoint, type Evaluation, type ModelMetrics, type Promotion, precisionAtK } from "@/lib/api/metrics";
 import { useAuth } from "@/lib/auth";
 import { featureLabel } from "@/lib/features";
 import { formatDateTime } from "@/lib/format";
+import { benchmarkRows, gateComparison, modelKind, prAucGap, scheduleText } from "@/lib/models";
 
 const n3 = (v: number | null | undefined) => (v === null || v === undefined ? "n/a" : v.toFixed(3));
 const p1 = (v: number | null | undefined) => (v === null || v === undefined ? "n/a" : pct(v, 1));
@@ -69,7 +71,7 @@ export function ModelView() {
         <LoadingBlock label="Loading models" rows={3} />
       ) : !models || models.length === 0 || !selected ? (
         <EmptyState title="No models trained yet">
-          Run <code className="font-mono text-ink">python ml/train.py</code>, or log in and press Train model.
+          Run <code className="font-mono text-ink">python ml/retrain.py</code>, log in and press Train model, or wait for the weekly retrain.
         </EmptyState>
       ) : (
         <div className="space-y-6">
@@ -305,22 +307,53 @@ function Importance({ model }: { model: ModelOut }) {
 }
 
 function Benchmark({ model }: { model: ModelOut }) {
-  const bench = model.benchmark as Record<string, unknown> | null;
+  const bench = model.benchmark as BenchmarkData | null;
+  const rows = bench?.ours && bench.liftwing ? benchmarkRows(bench) : [];
+  const smp = bench?.sample;
+  const gap = bench ? prAucGap(bench) : null;
   return (
-    <Card title="Benchmark vs Wikimedia" subtitle="Our model against Wikimedia's revert-risk model on the same labelled sample.">
-      {!bench || Object.keys(bench).length === 0 ? (
+    <Card title="Benchmark vs Wikimedia" subtitle="This model against Lift Wing's revert-risk model, on the same labelled edits this model never saw.">
+      {!bench || rows.length === 0 ? (
         <EmptyState title="Not benchmarked yet">
-          The comparison with Wikimedia&apos;s Lift Wing revert-risk model is filled in by the benchmark job.
+          Every retraining run benchmarks the active model; or run <code className="font-mono text-ink">python ml/benchmark.py</code>.
         </EmptyState>
       ) : (
-        <dl className="grid grid-cols-2 gap-3 text-sm">
-          {Object.entries(bench).map(([k, v]) => (
-            <div key={k}>
-              <dt className="text-xs text-ink-muted">{k.replaceAll("_", " ")}</dt>
-              <dd className="font-mono text-ink">{typeof v === "number" ? n3(v) : typeof v === "string" ? v : JSON.stringify(v)}</dd>
-            </div>
-          ))}
-        </dl>
+        <div className="space-y-3">
+          <table className="w-full text-left text-sm">
+            <caption className="sr-only">Our model versus Lift Wing</caption>
+            <thead className="border-b border-line text-xs text-ink-muted">
+              <tr>
+                <th scope="col" className="py-2 pr-3 font-medium">Metric</th>
+                <th scope="col" className="py-2 pr-3 text-right font-medium">This model</th>
+                <th scope="col" className="py-2 text-right font-medium">Lift Wing</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r) => (
+                <tr key={r.label} className="border-b border-line/70 last:border-0">
+                  <th scope="row" className="py-2 pr-3 font-normal text-ink-muted">{r.label}</th>
+                  <td className={`py-2 pr-3 text-right font-mono tabular ${r.better === "ours" ? "font-semibold text-ink" : "text-ink-muted"}`}>{r.ours}</td>
+                  <td className={`py-2 text-right font-mono tabular ${r.better === "liftwing" ? "font-semibold text-ink" : "text-ink-muted"}`}>{r.liftwing}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {gap && (
+            <p className="text-sm text-ink-muted">
+              PR-AUC difference (this model minus Lift Wing): <span className="font-mono text-ink">{gap}</span>
+            </p>
+          )}
+          {smp && (
+            <p className="text-xs text-ink-muted">
+              {smp.rows.toLocaleString()} edits ({smp.positives.toLocaleString()} reverted), {formatDateTime(smp.from)} to{" "}
+              {formatDateTime(smp.to)}
+              {smp.not_scored_by_liftwing > 0 && <>; {smp.not_scored_by_liftwing} Lift Wing could not score were left out of both</>}.{" "}
+              {bench.liftwing_model}
+              {bench.liftwing_model_version && <> v{bench.liftwing_model_version}</>}
+              {bench.benchmarked_at && <>, run {formatDateTime(bench.benchmarked_at)}</>}.
+            </p>
+          )}
+        </div>
       )}
     </Card>
   );
@@ -328,12 +361,13 @@ function Benchmark({ model }: { model: ModelOut }) {
 
 function History({ models, selected, onSelect }: { models: ModelOut[]; selected: string; onSelect: (v: string) => void }) {
   return (
-    <Card title="Version history" subtitle="Promotion gate: a new version goes live only if its holdout PR-AUC beats the current one.">
+    <Card title="Version history" subtitle="Promotion gate: a new version goes live only if its holdout PR-AUC is at least the live model's, re-scored on the same holdout.">
       <div className="overflow-x-auto">
         <table className="w-full min-w-[40rem] text-left text-sm">
           <thead className="border-b border-line text-xs text-ink-muted">
             <tr>
               <th scope="col" className="py-2 pr-3 font-medium">Version</th>
+              <th scope="col" className="py-2 pr-3 font-medium">Kind</th>
               <th scope="col" className="py-2 pr-3 font-medium">Trained</th>
               <th scope="col" className="py-2 pr-3 text-right font-medium">Rows</th>
               <th scope="col" className="py-2 pr-3 text-right font-medium">PR-AUC</th>
@@ -343,7 +377,8 @@ function History({ models, selected, onSelect }: { models: ModelOut[]; selected:
           <tbody>
             {models.map((m) => {
               const ev: Evaluation | undefined = metricsOf(m).holdout;
-              const promo = m.promotion as { promoted?: boolean; reason?: string } | null;
+              const promo = m.promotion as Promotion | null;
+              const gate = gateComparison(promo);
               const isSel = m.version === selected;
               return (
                 <tr key={m.version} className={`border-b border-line/70 last:border-0 ${isSel ? "bg-console-raised" : ""}`}>
@@ -362,6 +397,7 @@ function History({ models, selected, onSelect }: { models: ModelOut[]; selected:
                       </span>
                     )}
                   </td>
+                  <td className="py-2 pr-3 text-ink-muted">{modelKind(metricsOf(m))}</td>
                   <td className="py-2 pr-3 text-ink-muted">{formatDateTime(m.created_at)}</td>
                   <td className="py-2 pr-3 text-right font-mono tabular text-ink-muted">{m.train_rows.toLocaleString()}</td>
                   <td className="py-2 pr-3 text-right font-mono tabular">{n3(ev?.pr_auc)}</td>
@@ -370,6 +406,7 @@ function History({ models, selected, onSelect }: { models: ModelOut[]; selected:
                       <>
                         <span className="font-medium text-ink">{promo.promoted ? "Promoted" : "Not promoted"}</span>
                         {promo.reason && <span className="block text-xs">{promo.reason}</span>}
+                        {gate && !promo.reason?.includes("PR-AUC") && <span className="block text-xs font-mono">{gate}</span>}
                       </>
                     ) : (
                       "n/a"
@@ -413,6 +450,8 @@ function TrainPanel({ onFinished }: { onFinished: () => void }) {
   }
 
   const running = status?.status === "running";
+  const now = useNow();
+  const schedule = now !== null ? scheduleText(status?.schedule, now, formatDateTime) : null;
   return (
     <div className="w-full max-w-sm space-y-2 sm:w-auto">
       {session ? (
@@ -436,7 +475,7 @@ function TrainPanel({ onFinished }: { onFinished: () => void }) {
         <details className="text-xs text-ink-muted" open={running}>
           <summary className="cursor-pointer">
             Last run: <span className="font-medium text-ink">{status.status}</span>
-            {status.started_by && <> by {status.started_by}</>}
+            {status.started_by && <> by {status.started_by === "scheduler" ? "the weekly schedule" : status.started_by}</>}
           </summary>
           {status.output_tail.length > 0 && (
             <pre className="mt-2 max-h-48 overflow-auto rounded-md bg-console-raised p-2 font-mono text-[11px] text-ink ring-1 ring-line">
@@ -445,6 +484,7 @@ function TrainPanel({ onFinished }: { onFinished: () => void }) {
           )}
         </details>
       )}
+      {schedule && <p className="text-xs text-ink-muted">{schedule}</p>}
       {error && <p role="alert" className="text-sm text-sev-high">{error}</p>}
     </div>
   );

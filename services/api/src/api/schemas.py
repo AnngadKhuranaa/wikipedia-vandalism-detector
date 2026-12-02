@@ -225,6 +225,14 @@ class ModelOut(Out):
     promotion: dict[str, Any] | None
 
 
+class ScheduleOut(Out):
+    enabled: bool
+    interval_days: float
+    # When the next scheduled run is due (in the past = at the next check).
+    next_run_at: datetime | None
+    last_scheduled_at: datetime | None
+
+
 class TrainingOut(Out):
     status: Literal["idle", "running", "succeeded", "failed"]
     started_at: datetime | None
@@ -232,3 +240,4 @@ class TrainingOut(Out):
     started_by: str | None
     exit_code: int | None
     output_tail: list[str]
+    schedule: ScheduleOut | None = None
